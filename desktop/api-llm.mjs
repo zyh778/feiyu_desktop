@@ -32,6 +32,50 @@ export function publicAiSettings(settings) {
   };
 }
 
+/** 预览未保存接口的模型时，不把原服务商的密钥发送到另一个 origin。 */
+export function modelDiscoverySettings(input = {}, current = {}) {
+  const settings = normalizeAiSettings(input, current);
+  const suppliedKey = typeof input.apiKey === 'string' && input.apiKey.trim();
+  if (!suppliedKey && new URL(settings.baseUrl).origin !== new URL(current.baseUrl || DEFAULT_AI_SETTINGS.baseUrl).origin) settings.apiKey = '';
+  return settings;
+}
+
+/** 使用兼容接口的模型目录；不要求先填写模型，也不自动更改用户选择。 */
+export async function fetchApiModels(settings, { fetchImpl = fetch, timeoutMs = 15000, signal } = {}) {
+  const url = new URL(settings.baseUrl);
+  const basePath = url.pathname.replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
+  url.pathname = basePath.endsWith('/models') ? basePath : basePath + '/models';
+  const headers = { accept: 'application/json' };
+  if (settings.apiKey) headers.authorization = `Bearer ${settings.apiKey}`;
+  try {
+    const response = await fetchImpl(url.href, {
+      method: 'GET', headers, redirect: 'error',
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
+    });
+    let data;
+    try { data = await response.json(); }
+    catch { throw new Error(`模型接口未返回 JSON（HTTP ${response.status}），可手动输入模型 ID`); }
+    if (!response.ok) throw new Error(`获取模型失败（HTTP ${response.status}）：${data?.error?.message || data?.message || '请检查接口地址与密钥'}`);
+    const entries = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : null;
+    if (!entries) throw new Error('接口未返回兼容的模型列表，可手动输入模型 ID');
+    const models = new Map();
+    for (const entry of entries) {
+      const value = typeof entry === 'string' ? entry : entry?.id ?? entry?.name;
+      if (typeof value !== 'string' || !value.trim() || value.trim().length > 200) continue;
+      const id = value.trim();
+      const name = typeof entry?.name === 'string' ? entry.name.trim().slice(0, 200) : id;
+      if (!models.has(id)) models.set(id, { id, name: name || id });
+    }
+    if (!models.size) throw new Error('接口没有返回可用模型，可手动输入模型 ID');
+    return [...models.values()].sort((left, right) => left.id.localeCompare(right.id, 'en'));
+  } catch (error) {
+    let message = error.name === 'TimeoutError' ? '获取模型列表超时，请重试或手动输入模型 ID'
+      : error.name === 'AbortError' ? '已取消获取模型列表' : String(error.message || error);
+    if (settings.apiKey) message = message.split(settings.apiKey).join('[已隐藏密钥]');
+    throw new Error(message.replace(/\s+/g, ' ').slice(0, 300));
+  }
+}
+
 /** 兼容完整的 chat/completions 地址和常见的 /v1 基地址。 */
 function completionUrl(baseUrl) {
   const url = new URL(baseUrl);
@@ -61,6 +105,18 @@ export function apiMessages(system, messages = []) {
     if (text) output.push({ role: message.role, content: text });
   }
   return output;
+}
+
+/** 仅接受最近六轮完整问答，系统提示词始终由宿主提供。 */
+export function assistantMessages(history = [], text) {
+  if (!Array.isArray(history) || history.length > 12 || history.length % 2) throw new Error('对话历史必须是最近六轮完整问答');
+  const messages = history.map((message, index) => {
+    const role = index % 2 ? 'assistant' : 'user';
+    if (!message || message.role !== role || typeof message.content !== 'string' || !message.content.trim() || message.content.length > 8000) throw new Error('对话历史的角色或正文无效');
+    return { role, content: message.content };
+  });
+  if (Buffer.byteLength(JSON.stringify(messages)) > 60000) throw new Error('对话历史过长，请减少上下文');
+  return [...messages, { role: 'user', content: text }];
 }
 
 /** 读取兼容接口的文本正文，并给出可操作的错误信息。 */
@@ -110,7 +166,7 @@ export function createApiLlm({ loadSettings, fetchImpl = fetch, timeoutMs = 6000
   return {
     status,
     listProviders: () => [{ id: 'openai-compatible', name: 'OpenAI 兼容接口' }],
-    listModels: async () => [{ id: loadSettings().model || 'custom', name: '用户自定义模型' }],
+    listModels: async () => fetchApiModels(loadSettings(), { fetchImpl, timeoutMs: Math.min(timeoutMs, 15000) }),
     resolveModelInfo: async () => ({ reasoningEfforts: false }),
     /** 测试尚未保存的表单配置；测试失败不会覆盖正式生成状态。 */
     async test(settings) {
