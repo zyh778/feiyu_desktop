@@ -1,5 +1,5 @@
 /** 在隔离显示中驱动真实 X11 输入，比较窗口实际坐标，避免只测内部状态的假通过。 */
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, shell, screen } = require('electron');
 const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
 const assert = require('node:assert/strict');
@@ -83,6 +83,10 @@ app.whenReady().then(async () => {
     /** 从窗口管理器查找真正创建的设置窗口，不能仅依赖 HTTP 200。 */
     const settingsWindows = (visible = false) => {
       try{return mouse('search',...(visible ? ['--onlyvisible'] : []),'--name','^大肥鱼 · 桌宠设置$').split('\n').filter(Boolean);}catch{return [];}
+    };
+    /** 从窗口管理器查找快捷问答助手窗口（独立进程，ESC 关闭；visible=false 时含已隐藏窗口）。 */
+    const assistantWindows = (visible = false) => {
+      try{return mouse('search',...(visible ? ['--onlyvisible'] : []),'--name','^大肥鱼 · 快捷问答$').split('\n').filter(Boolean);}catch{return [];}
     };
     await check('四角定位：实际窗口与期望坐标一致', async () => {
       const corners=[];
@@ -196,9 +200,57 @@ app.whenReady().then(async () => {
       assert.equal(settingsWindows().length,1,'关闭后未能重新打开唯一设置窗口');
       return {reopened:true};
     });
+    await check('右键菜单：快捷问答在鼠标所在屏幕居中，失焦隐藏，再唤起，ESC 关闭', async () => {
+      await place(700,420);
+      await clickMenu('快捷问答');
+      for(let index=0;index<40 && assistantWindows(true).length===0;index++)await sleep(100);
+      const ids=assistantWindows(true);
+      assert.equal(ids.length,1,'点击快捷问答后没有独立助手窗口');
+      // 鼠标只选择显示器；窗口应居中于工作区而非菜单点击位置。
+      const geo=mouse('getwindowgeometry','--shell',ids[0]);
+      const g={};for(const line of geo.split('\n')){const m=line.match(/^(\w+)=(.+)$/);if(m)g[m[1]]=Number(m[2]);}
+      const located=String(mouse('getmouselocation')).match(/x:(\d+)\s+y:(\d+)/);
+      assert.ok(located,'无法读取鼠标位置');
+      const cursor={x:Number(located[1]),y:Number(located[2])};
+      const area=screen.getDisplayNearestPoint(cursor).workArea;
+      assert.ok(Math.abs(g.X+g.WIDTH/2-area.x-area.width/2)<=2,'助手窗口没有水平居中');
+      assert.ok(Math.abs(g.Y+g.HEIGHT/2-area.y-area.height/2)<=2,'助手窗口没有垂直居中');
+      assert.ok(g.HEIGHT<=Math.floor(area.height/2),'助手窗口超过半屏高度');
+      // 未固定（默认）：先把焦点交给助手（拿过焦点才有失焦可谈），再逐个激活宠物进程的窗口
+      // （同一进程挂多个 X 窗口，未必第一个就是可取得焦点的 BrowserWindow）→ 任一取得焦点即应隐藏。
+      // 宠物窗口按 _NET_WM_PID 找：按名字 '^大肥鱼$' 会误中助手（其 WM_NAME 也是应用名「大肥鱼」）。
+      mouse('windowactivate',ids[0]);
+      let activeId='';
+      for(let index=0;index<30 && (activeId=String(mouse('getactivewindow')).trim())!==ids[0];index++)await sleep(100);
+      let petIds=[];
+      try{petIds=mouse('search','--pid',String(process.pid)).split('\n').filter(Boolean);}catch{}
+      if(!petIds.length){try{petIds=mouse('search','--name','^大肥鱼$').split('\n').filter(id=>!ids.includes(id));}catch{}}
+      let hiddenNow=false;
+      for(const petId of petIds){
+        mouse('windowactivate',petId);
+        for(let index=0;index<10 && !hiddenNow;index++){await sleep(100);hiddenNow=assistantWindows(true).length===0;}
+        if(hiddenNow)break;
+      }
+      if(!hiddenNow){mouse('mousemove','150','300');mouse('click','1');
+        for(let index=0;index<30 && !hiddenNow;index++){await sleep(100);hiddenNow=assistantWindows(true).length===0;}}
+      if(!hiddenNow)throw new Error(`未固定时失焦没有自动隐藏；active=${activeId}/${String(mouse('getactivewindow')).trim()} pet=${JSON.stringify(petIds)}`);
+      assert.ok(assistantWindows(false).length===1,'失焦隐藏后助手进程窗口不应被销毁');
+      // 再次从菜单唤起：复用隐藏的进程，在鼠标所在屏幕重新居中。
+      await clickMenu('快捷问答');
+      for(let index=0;index<40 && assistantWindows(true).length===0;index++)await sleep(100);
+      assert.equal(assistantWindows(true).length,1,'隐藏后再次点击未能重新显示');
+      // ESC 关闭：助手窗口进程拦截 Escape 后整窗退出
+      const last=assistantWindows(true)[0];
+      mouse('windowactivate',last);
+      for(let index=0;index<30 && mouse('getactivewindow')!==last;index++)await sleep(100);
+      mouse('key','--clearmodifiers','Escape');
+      for(let index=0;index<30 && assistantWindows().length;index++)await sleep(100);
+      assert.equal(assistantWindows().length,0,'按 ESC 后助手窗口没有关闭');
+      return {centered:true,autoHide:true,reusable:true};
+    });
   } catch(error) { results.push({name:'测试启动',ok:false,error:error.stack}); }
   finally { try{mouse('mouseup','1');}catch{} }
-  fs.writeFileSync(process.env.DAFEIYU_INTERACTION_REPORT,JSON.stringify({results,passed:results.length===8&&results.every(r=>r.ok)},null,2));
+  fs.writeFileSync(process.env.DAFEIYU_INTERACTION_REPORT,JSON.stringify({results,passed:results.length===9&&results.every(r=>r.ok)},null,2));
   // 退出会销毁当前驱动进程，成功与否交给外部 runner 检查。
   if(clickMenu)await clickMenu('退出大肥鱼');
 });

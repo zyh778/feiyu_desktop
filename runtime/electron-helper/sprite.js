@@ -1209,6 +1209,8 @@ class PetSprite {
     tools.push(
       { label: '碎碎念', action: 'whisper' },
       { label: '对话', action: 'chat' },
+      // 快捷问答：独立小窗助手（回答/翻译/总结/解释），与「对话」（宠物人设闲聊）互补
+      { label: '快捷问答', action: 'assistant' },
       { label: '回到初始位置', action: 'home' },
       // 改配置文件后免去回设置页点保存：请宿主重启桌面 Helper（全部桌面宠物窗口按最新配置重建）。
       // 放在最后：它是"重新加载"这类维护动作，与上面几个宠物互动项语义不同。
@@ -1262,6 +1264,11 @@ class PetSprite {
     }
     if (leaf.action === 'chat') {
       this.showChatFromMenu(); // 打开对话弹窗（记忆经 host /chat 读写，浏览器/桌面同一实例共享）
+      return;
+    }
+    if (leaf.action === 'assistant') {
+      // 快捷问答：请宿主在屏幕中央打开独立问答助手窗口（与「桌宠设置」同一条 IPC 通道）
+      if (window.petBridge) window.petBridge.openDshSite(ORIGIN + '/?assistant=1');
       return;
     }
     if (leaf.action === 'home') {

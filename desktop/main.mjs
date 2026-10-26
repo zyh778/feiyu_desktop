@@ -11,7 +11,7 @@ import { apply } from '../src/host/index.ts';
 import { readAllConfig } from '../src/host/config.ts';
 import { createStandaloneContext, createStandaloneLogger } from '../src/standalone/context.ts';
 import { createRequestListener } from '../src/standalone/server.ts';
-import { createApiLlm, normalizeAiSettings, publicAiSettings } from './api-llm.mjs';
+import { assistantMessages, createApiLlm, fetchApiModels, modelDiscoverySettings, normalizeAiSettings, publicAiSettings } from './api-llm.mjs';
 import {
   autostartDesktopEntry,
   DEFAULT_APP_SETTINGS,
@@ -27,6 +27,14 @@ const INSTANCE = path.join(DATA, 'instance.json');
 const AI_SETTINGS = path.join(DATA, 'ai-settings.json');
 const APP_SETTINGS = path.join(DATA, 'preferences.json');
 const AUTOSTART_FILE = path.join(process.env.XDG_CONFIG_HOME || path.join(homedir(), '.config'), 'autostart', 'dafeiyu.desktop');
+
+/** 快捷问答四种模式的系统提示词（预设参考 cherry-studio 快捷助手的翻译/总结/解释）。 */
+const ASSISTANT_PROMPTS = {
+  ask: '你是桌面快捷问答助手，请直接、准确地回答用户的问题，保持简洁。',
+  translate: '你是翻译助手：把用户提供的文本翻译成中文；若原文本身是中文，则翻译成英文。只输出译文，不附加说明。',
+  summary: '你是总结助手：用简洁的中文分点总结用户提供的文本，保留关键信息，不添加原文没有的内容。',
+  explain: '你是解释助手：用通俗易懂的中文解释用户提供的概念或文本，必要时举例说明。',
+};
 const paths = { defaultFile: path.join(ROOT, 'assets/config.jsonc'), userFile: path.join(USER, 'main-config.jsonc'), petDir: path.join(USER, 'pet') };
 
 /** 统一发送本机软件接口响应。 */
@@ -155,6 +163,7 @@ async function main() {
     model: readAiSettings().model || '未配置',
   });
   let settingsProcess;
+  let assistantProcess;
   let closing = false;
   let server;
   let appSettings = readAppSettings();
@@ -179,11 +188,28 @@ async function main() {
     child.on('exit', () => { if (settingsProcess === child) settingsProcess = null; });
   }
 
+  /** 快捷问答使用独立进程，在鼠标所在屏幕中央唤起可拖动、可缩放的小窗。 */
+  function openAssistant() {
+    if (process.env.DAFEIYU_HEADLESS === '1') return;
+    // 已有窗口时通过进程消息恢复并聚焦（与设置窗口同一复用语义）。
+    if (assistantProcess?.connected && assistantProcess.exitCode === null) {
+      assistantProcess.send('focus-assistant', error => { if (error) logger.error(`问答助手无法聚焦：${error.message}`); });
+      return;
+    }
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const child = spawn(process.env.DSH_PET_ELECTRON_PATH, [path.join(ROOT, 'desktop/assistant-window.cjs'), `http://127.0.0.1:${port}/desktop/assistant`], { env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    assistantProcess = child;
+    child.on('error', error => logger.error(`问答助手窗口无法启动：${error.message}`));
+    child.on('exit', () => { if (assistantProcess === child) assistantProcess = null; });
+  }
+
   /** 关闭定时器、独立窗口与服务，清理本实例的运行记录。 */
   async function shutdown() {
     if (closing) return;
     closing = true;
     settingsProcess?.kill();
+    assistantProcess?.kill();
     await context.dispose();
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
@@ -227,6 +253,27 @@ async function main() {
         res.end(await readFile(path.join(ROOT, 'assets/logo.png')));
       } else if (url.pathname === '/desktop/ai' && req.method === 'GET') {
         json(res, 200, publicAiSettings(readAiSettings()));
+      } else if (url.pathname === '/desktop/ai/models' && ['GET', 'POST'].includes(req.method)) {
+        // GET 使用已保存接口；POST 只预览表单配置，不保存模型或密钥。
+        const input = req.method === 'POST' ? await body(req) : {};
+        const settings = modelDiscoverySettings(input, readAiSettings());
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        res.once('close', cancel);
+        try {
+          const models = await fetchApiModels(settings, { signal: controller.signal });
+          json(res, 200, { models, baseUrl: settings.baseUrl });
+        } catch (error) {
+          if (!res.destroyed) json(res, 400, { error: error.message });
+        } finally { res.off('close', cancel); }
+      } else if (url.pathname === '/desktop/ai/model' && req.method === 'POST') {
+        // 只改模型；旧接口的迟到选择不能覆盖用户刚保存的新接口。
+        const input = await body(req);
+        const current = readAiSettings();
+        if (input.baseUrl !== current.baseUrl) { json(res, 409, { error: '接口配置已变化，请重新获取模型列表' }); return; }
+        if (typeof input.model !== 'string' || !input.model.trim()) { json(res, 400, { error: '请选择或输入模型 ID' }); return; }
+        const settings = writeAiSettings({ model: input.model });
+        json(res, 200, publicAiSettings(settings));
       } else if (url.pathname === '/desktop/ai' && req.method === 'POST') {
         const input = await body(req);
         // 先验证再落盘，模型为空时不能吞掉用户原有配置。
@@ -248,6 +295,35 @@ async function main() {
         json(res, 200, status().app);
       } else if (url.pathname === '/desktop/open-settings' && req.method === 'POST') {
         openSettings(); json(res, 200, { ok: true });
+      } else if (url.pathname === '/desktop/assistant' && req.method === 'GET') {
+        // 快捷问答助手页面（本机同源页面，与设置页同一服务方式）
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(await readFile(path.join(ROOT, 'desktop/assistant.html')));
+      } else if (url.pathname === '/desktop/open-assistant' && req.method === 'POST') {
+        openAssistant(); json(res, 200, { ok: true });
+      } else if (url.pathname === '/desktop/assistant/ask' && req.method === 'POST') {
+        const input = await body(req);
+        const text = typeof input.text === 'string' ? input.text.trim().slice(0, 8000) : '';
+        // 模式白名单校验（Object.hasOwn 防 constructor 这类原型键）：未知值回落到普通问答
+        const mode = typeof input.mode === 'string' && Object.hasOwn(ASSISTANT_PROMPTS, input.mode) ? input.mode : 'ask';
+        if (!text) { json(res, 400, { error: '请输入内容后再提问' }); return; }
+        const messages = assistantMessages(input.history, text);
+        if (!readAiSettings().model) { json(res, 400, { error: '请先在桌宠设置中配置 AI 模型' }); return; }
+        // 关闭窗口或停止生成时，同时取消模型请求并释放服务忙碌状态。
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        res.once('close', cancel);
+        try {
+          // 走与碎碎念/对话同一个 LLM 服务（llm.stream 非流式收集为一段文本）
+          let reply = '';
+          for await (const chunk of llm.stream({ system: ASSISTANT_PROMPTS[mode], messages, signal: controller.signal })) {
+            if (chunk && chunk.type === 'text' && typeof chunk.text === 'string') reply += chunk.text;
+          }
+          if (!reply.trim()) throw new Error('模型没有返回内容，请检查接口配置');
+          json(res, 200, { reply: reply.trim() });
+        } catch (error) {
+          if (!res.destroyed) json(res, 400, { error: String(error.message || error).slice(0, 240) });
+        } finally { res.off('close', cancel); }
       } else if (url.pathname === '/desktop/preferences' && req.method === 'POST') {
         const input = await body(req);
         if (!Number.isInteger(input.whisperSec) || input.whisperSec < 30 || input.whisperSec > 86400) {

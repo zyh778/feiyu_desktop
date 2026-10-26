@@ -27,6 +27,7 @@ html[data-theme=dark]{
   --danger:#f1aebe;--danger-bg:#38252c;--primary-text:#101827;--shadow:0 10px 30px rgba(0,0,0,.2);
 }
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;background:var(--page);color:var(--text)}
 main{max-width:1160px;margin:auto;padding:20px}
 header{display:flex;align-items:center;gap:16px;margin-bottom:16px}
@@ -66,6 +67,10 @@ input[type=checkbox]{accent-color:var(--accent);margin:0}
 .field-grid{display:grid;grid-template-columns:1.35fr 1fr;gap:12px}
 .input-row{display:flex;gap:7px;align-items:stretch}
 .input-row input{min-width:0}
+.model-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.model-heading button{min-height:22px;padding:0 4px;font-size:11px;background:transparent}
+.model-hint{font-size:11px;line-height:1.5;color:var(--muted);margin-top:6px;overflow-wrap:anywhere}
+.model-hint[data-state=error]{color:var(--danger)}
 .icon-button{width:39px;height:39px;padding:0;display:grid;place-items:center;flex:none}
 .switch{display:flex;align-items:center;justify-content:space-between;gap:15px;margin:10px 0;color:var(--muted)}
 .switch span{line-height:1.5}
@@ -147,7 +152,12 @@ footer a{color:var(--accent-text)}
       <div class="section-head"><svg class="icon"><use href="#i-sparkles"></use></svg><h2>AI 接口</h2><p id="ai-summary">正在读取…</p></div>
       <div class="field-grid">
         <label class="field"><span>接口地址</span><input id="api-base" type="text" list="api-presets" placeholder="https://api.openai.com/v1" autocomplete="off"><datalist id="api-presets"><option value="https://api.openai.com/v1"><option value="https://api.deepseek.com/v1"><option value="https://openrouter.ai/api/v1"><option value="http://127.0.0.1:11434/v1"></datalist></label>
-        <label class="field"><span>模型名称</span><input id="api-model" type="text" placeholder="例如 gpt-4o-mini、deepseek-chat" autocomplete="off"></label>
+        <div class="field">
+          <div class="model-heading"><label for="api-model-select">选择模型</label><span><button id="fetch-models" type="button">获取模型</button><button id="manual-model" type="button" aria-pressed="false">手动输入</button></span></div>
+          <select id="api-model-select" aria-label="选择 AI 模型"><option value="">请获取模型列表</option></select>
+          <input id="api-model" type="text" hidden aria-label="手动输入模型 ID" placeholder="输入服务商提供的模型 ID" autocomplete="off" maxlength="200">
+          <div id="model-hint" class="model-hint" role="status">从接口自动读取，不会替你更改已选模型。</div>
+        </div>
       </div>
       <div class="field"><span>API 密钥</span><div class="input-row"><input id="api-key" type="password" placeholder="输入密钥；本地无鉴权接口可留空" autocomplete="new-password"><button id="toggle-key" class="icon-button ghost" type="button" title="显示密钥" aria-label="显示密钥" aria-pressed="false"><svg class="icon"><use href="#i-eye"></use></svg></button></div></div>
       <div class="row"><button id="test-ai" type="button" disabled><svg class="icon"><use href="#i-plug"></use></svg>测试连接</button><button id="save-ai" class="primary" type="button" disabled><svg class="icon"><use href="#i-check"></use></svg>保存 AI 配置</button><button id="clear-key" class="ghost" type="button" disabled><svg class="icon"><use href="#i-trash"></use></svg>清除密钥</button></div>
@@ -172,6 +182,7 @@ footer a{color:var(--accent-text)}
 <div id="notice" role="status"></div>
 <script>
 let config, aiSettings, appSettings, actions=[];
+let aiDirty=false, discoveredModels=[], modelRequest=null, manualModel=false;
 const themeKey='dafeiyu-theme';
 const systemDark=matchMedia('(prefers-color-scheme: dark)');
 const element=id=>document.getElementById(id);
@@ -186,15 +197,57 @@ function preview(name){element('preview').src='/dsh-pet-7340/thumb/main/'+encode
 /** 渲染完整动作清单；搜索只过滤显示，不删减动画池。 */
 function showActions(){const query=element('search').value.trim();const matching=actions.filter(name=>name.includes(query));element('actions').replaceChildren(...matching.map(name=>{const button=document.createElement('button');button.textContent=name;button.onclick=async()=>{try{preview(name);await request('/dsh-pet-7340/anim?pet='+encodeURIComponent(config.pets[0].id),{method:'POST',body:JSON.stringify({name})});notice('已点播：'+name);}catch(error){notice(error.message);}};return button;}));element('filtered').textContent=matching.length+' / '+actions.length;}
 /** 更新 AI 配置提示；密钥始终只显示是否已保存。 */
-function updateAiState(){element('api-base').value=aiSettings.baseUrl;element('api-model').value=aiSettings.model;element('api-key').value='';element('api-key').placeholder=aiSettings.hasApiKey?'已保存密钥，留空表示不修改':'输入密钥；本地无鉴权接口可留空';element('clear-key').disabled=!aiSettings.hasApiKey;element('ai-summary').textContent=aiSettings.configured?aiSettings.model+' · '+new URL(aiSettings.baseUrl).host:'尚未配置';}
+function updateAiState(){element('api-base').value=aiSettings.baseUrl;element('api-model').value=aiSettings.model;element('api-key').value='';element('api-key').placeholder=aiSettings.hasApiKey?'已保存密钥，留空表示不修改':'输入密钥；本地无鉴权接口可留空';element('clear-key').disabled=!aiSettings.hasApiKey;element('ai-summary').textContent=aiSettings.configured?aiSettings.model+' · '+new URL(aiSettings.baseUrl).host:'尚未配置';aiDirty=false;renderModels();}
+/** 保留当前模型，即使它没有出现在服务商目录中，也不能擅自选择第一项。 */
+function renderModels(){
+  const selected=element('api-model').value.trim();
+  const options=discoveredModels.map(model=>new Option(model.id,model.id));
+  if(selected&&!discoveredModels.some(model=>model.id===selected))options.unshift(new Option(selected+'（当前 / 手动）',selected));
+  if(!selected){const placeholder=new Option('请选择模型','');placeholder.disabled=true;options.unshift(placeholder);}
+  element('api-model-select').replaceChildren(...options);
+  element('api-model-select').value=selected;
+  element('api-model-select').hidden=manualModel;
+  element('api-model').hidden=!manualModel;
+  element('manual-model').textContent=manualModel?'从列表选择':'手动输入';
+  element('manual-model').setAttribute('aria-pressed',String(manualModel));
+}
+/** 使用当前表单地址与密钥预览目录；不保存、不触发模型生成。 */
+async function fetchModels(){
+  modelRequest?.abort();
+  const controller=new AbortController();modelRequest=controller;
+  element('fetch-models').disabled=true;
+  element('model-hint').dataset.state='';element('model-hint').textContent='正在从接口获取模型…';
+  try{
+    const result=await request('/desktop/ai/models',{method:'POST',signal:controller.signal,body:JSON.stringify({baseUrl:element('api-base').value,apiKey:element('api-key').value})});
+    if(modelRequest!==controller)return;
+    discoveredModels=result.models;renderModels();
+    element('model-hint').textContent='已获取 '+discoveredModels.length+' 个模型，选择后点击「保存 AI 配置」。';
+  }catch(error){
+    if(modelRequest!==controller)return;
+    discoveredModels=[];renderModels();
+    element('model-hint').dataset.state='error';element('model-hint').textContent=error.message+'；也可手动输入模型 ID。';
+  }finally{if(modelRequest===controller){modelRequest=null;element('fetch-models').disabled=false;}}
+}
+/** 编辑接口或密钥后清空旧目录，拒绝迟到结果，避免把旧服务商模型当作新目录。 */
+function invalidateModels(){
+  aiDirty=true;modelRequest?.abort();modelRequest=null;discoveredModels=[];renderModels();
+  element('fetch-models').disabled=false;element('model-hint').dataset.state='';
+  element('model-hint').textContent='接口或密钥已修改，请点击「获取模型」。';
+}
+/** 快捷问答切换模型后同步到设置页，但不能覆盖正在编辑的未保存配置。 */
+function syncAiSettings(ai){
+  if(!aiSettings||aiDirty||ai.baseUrl===aiSettings.baseUrl&&ai.model===aiSettings.model&&ai.hasApiKey===aiSettings.hasApiKey)return;
+  const changed=ai.baseUrl!==aiSettings.baseUrl||ai.hasApiKey!==aiSettings.hasApiKey;
+  aiSettings=ai;updateAiState();if(changed)void fetchModels();
+}
 /** 将登录启动设置同步到表单。 */
 function updateAppSettingsState(){element('autostart').checked=appSettings.autostartEnabled===true;element('autostart').disabled=appSettings.autostartAvailable!==true;element('autostart-hint').textContent=appSettings.autostartAvailable?'登录桌面后自动启动桌宠，不会自动打开设置。':'当前系统暂不支持自动启动。';}
 /** 显示真实模型调用状态，不依赖外部登录或工作日志。 */
-async function refreshStatus(){try{const status=await request('/desktop/status');const ai=status.ai;element('status').textContent='接口：'+(ai.configured?ai.model+' · '+ai.baseUrl:'尚未配置，请填写接口地址和模型')+'\nAI：'+(!ai.configured?'等待配置':ai.busy?'正在生成…':ai.lastError?'调用失败：'+ai.lastError:ai.lastSuccessAt?'已成功生成，最近 '+new Date(ai.lastSuccessAt).toLocaleTimeString():'已就绪');}catch(error){element('status').textContent=error.message;}}
+async function refreshStatus(){try{const status=await request('/desktop/status');const ai=status.ai;syncAiSettings(ai);element('status').textContent='接口：'+(ai.configured?ai.model+' · '+ai.baseUrl:'尚未配置，请填写接口地址和模型')+'\nAI：'+(!ai.configured?'等待配置':ai.busy?'正在生成…':ai.lastError?'调用失败：'+ai.lastError:ai.lastSuccessAt?'已成功生成，最近 '+new Date(ai.lastSuccessAt).toLocaleTimeString():'已就绪');}catch(error){element('status').textContent=error.message;}}
 /** 保存桌宠外观、位置和自动碎碎念周期。 */
 async function save(){const button=element('save');button.disabled=true;try{const period=Number(element('period').value);if(!Number.isFinite(period)||period<30||period>86400)throw new Error('碎碎念间隔应为 30 至 86400 秒');const pet={...config.pets[0],name:element('name').value.trim()||'大肥鱼',size:Number(element('size').value),fixedEnabled:element('fixed').checked,whisperEnabled:element('whisper').checked,position:{...config.pets[0].position,corner:element('corner').value}};const updated=await request('/dsh-pet-7340/config',{method:'PUT',body:JSON.stringify({...config,pets:[pet,...config.pets.slice(1)],confineToScreen:element('throw-scope').value==='single',eventsRefreshSec:{...config.eventsRefreshSec,whisper:period}})});config=updated.main;await request('/desktop/preferences',{method:'POST',body:JSON.stringify({whisperSec:period})});appSettings=await request('/desktop/app-settings',{method:'POST',body:JSON.stringify({autostartEnabled:element('autostart').checked})});updateAppSettingsState();notice('已保存，宠物配置正在更新');}catch(error){notice(error.message);}finally{button.disabled=false;}}
 /** 保存用户自建接口；密钥留空时保留已有值，不把密钥回传到页面。 */
-async function saveAi(){const button=element('save-ai');button.disabled=true;try{aiSettings=await request('/desktop/ai',{method:'POST',body:JSON.stringify({baseUrl:element('api-base').value,model:element('api-model').value,apiKey:element('api-key').value})});updateAiState();element('ai-state').dataset.state='ok';element('ai-state').textContent='AI 接口已保存。';notice('AI 配置已保存');void refreshStatus();}catch(error){element('ai-state').dataset.state='error';element('ai-state').textContent=error.message;}finally{button.disabled=false;}}
+async function saveAi(){const button=element('save-ai');button.disabled=true;try{aiSettings=await request('/desktop/ai',{method:'POST',body:JSON.stringify({baseUrl:element('api-base').value,model:element('api-model').value,apiKey:element('api-key').value})});updateAiState();element('ai-state').dataset.state='ok';element('ai-state').textContent='AI 接口已保存。';notice('AI 配置已保存');void refreshStatus();void fetchModels();}catch(error){element('ai-state').dataset.state='error';element('ai-state').textContent=error.message;}finally{button.disabled=false;}}
 /** 用当前表单值做一次最小请求，成功后显示实际延迟。 */
 async function testAi(){const button=element('test-ai');button.disabled=true;element('ai-state').dataset.state='';element('ai-state').textContent='正在测试连接…';try{const result=await request('/desktop/ai/test',{method:'POST',body:JSON.stringify({baseUrl:element('api-base').value,model:element('api-model').value,apiKey:element('api-key').value})});element('ai-state').dataset.state='ok';element('ai-state').textContent='连接成功，'+result.latencyMs+' ms · '+(result.reply||'OK');}catch(error){element('ai-state').dataset.state='error';element('ai-state').textContent='连接失败：'+error.message;}finally{button.disabled=false;}}
 /** 清除本机密钥，但保留接口地址和模型。 */
@@ -202,13 +255,19 @@ async function clearKey(){if(!aiSettings.hasApiKey)return;element('clear-key').d
 /** 初始化设置页并保持状态信息同步。 */
 async function init(){try{const values=await Promise.all([request('/dsh-pet-7340/config'),request('/desktop/status'),request('/desktop/actions'),request('/desktop/ai'),request('/desktop/app-settings')]);config=values[0].main;actions=values[2];aiSettings=values[3];appSettings=values[4];const pet=config.pets[0];element('name').value=pet.name;element('size').value=pet.size;element('size-value').textContent=pet.size;element('corner').value=pet.position.corner;element('throw-scope').value=config.confineToScreen===true?'single':'cross';element('fixed').checked=pet.fixedEnabled;element('whisper').checked=pet.whisperEnabled;element('period').value=config.eventsRefreshSec.whisper;element('action-count').textContent=actions.length+' 个原版动作';element('save').disabled=false;element('save-ai').disabled=false;element('test-ai').disabled=false;element('say').disabled=false;updateAiState();updateAppSettingsState();preview(config.animations.idle[0]);showActions();await refreshStatus();}catch(error){notice(error.message);}}
 element('size').oninput=()=>element('size-value').textContent=element('size').value;element('search').oninput=showActions;element('save').onclick=save;element('save-ai').onclick=saveAi;element('test-ai').onclick=testAi;element('clear-key').onclick=clearKey;
+element('fetch-models').onclick=fetchModels;
+element('manual-model').onclick=()=>{manualModel=!manualModel;renderModels();element(manualModel?'api-model':'api-model-select').focus();};
+element('api-model-select').onchange=()=>{element('api-model').value=element('api-model-select').value;aiDirty=true;};
+element('api-model').oninput=()=>{aiDirty=true;};
+element('api-base').addEventListener('input',invalidateModels);
+element('api-key').addEventListener('input',invalidateModels);
 // 用户未手动选择时实时跟随系统主题，选择后保持个人偏好。
 applyTheme(document.documentElement.dataset.theme==='dark');element('dark-theme').onchange=()=>applyTheme(element('dark-theme').checked,true);systemDark.addEventListener('change',event=>{try{if(!localStorage.getItem(themeKey))applyTheme(event.matches);}catch{applyTheme(event.matches);}});
 // 密钥只在用户主动点击时短暂显示，默认保持密码框。
 element('toggle-key').onclick=()=>{const visible=element('api-key').type==='text';element('api-key').type=visible?'password':'text';element('toggle-key').setAttribute('aria-pressed',String(!visible));element('toggle-key').title=visible?'显示密钥':'隐藏密钥';element('toggle-key').querySelector('use').setAttribute('href',visible?'#i-eye':'#i-eye-off');};
 element('say').onclick=async()=>{element('say').disabled=true;try{await request('/dsh-pet-7340/whisper?pet='+encodeURIComponent(config.pets[0].id),{method:'POST',body:'{}'});notice('已经说给桌宠听啦');}catch(error){notice(error.message);}finally{element('say').disabled=false;void refreshStatus();}};
 element('quit').onclick=async()=>{await request('/shutdown',{method:'POST'});document.body.textContent='大肥鱼已退出，可以关闭此窗口。';};
-void init();setInterval(refreshStatus,3000);
+void init().then(()=>{if(aiSettings&&(aiSettings.configured||aiSettings.hasApiKey))void fetchModels();});setInterval(refreshStatus,3000);
 </script>
 </body>
 </html>

@@ -1007,9 +1007,10 @@ app.whenReady().then(async () => {
   // 不建专属窗口——宠物窗口机制是透明小窗，不该承载常规网页浏览。URL 由渲染端从
   // configUrl 推导 = DSH webServer 端口，端口变化自动跟随
   const openSite = (url) => {
-    // 独立桌面版由宿主打开设置窗口，避免跳到 DSH 网站。
+    // 独立桌面版由宿主打开设置/问答助手窗口，避免跳到 DSH 网站。
     if (process.env.DAFEIYU_DESKTOP === '1') {
-      const endpoint = new URL(url).searchParams.get('quit') === '1' ? '/shutdown' : '/desktop/open-settings';
+      const query = new URL(url).searchParams;
+      const endpoint = query.get('quit') === '1' ? '/shutdown' : query.get('assistant') === '1' ? '/desktop/open-assistant' : '/desktop/open-settings';
       void fetch(new URL(endpoint, process.env.DSH_PET_SITE_URL).href, { method: 'POST' })
         .catch(error => console.error('[大肥鱼] 桌面操作失败：', error.message));
       return;

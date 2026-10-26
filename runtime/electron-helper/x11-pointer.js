@@ -18,7 +18,7 @@ function createX11PointerReader() {
     /** 每次向 X server 查询当前位置，不依赖窗口是否收到 mousemove。 */
     read() {
       if (!display || !query(display, root, rootOut, child, x, y, localX, localY, mask)) return null;
-      return { x: x[0], y: y[0] };
+      return { x: x[0], y: y[0], buttons: mask[0] & 0x700 };
     },
     /** 重复清理安全，避免窗口重载或退出时泄漏 X11 连接。 */
     close() { if (display) { close(display); display = null; } },
