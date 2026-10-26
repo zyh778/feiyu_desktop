@@ -1,0 +1,9 @@
+#!/bin/sh
+# 使用随包附带的 Electron/Node 运行独立桌宠，不依赖系统 Node 或 DSH。
+set -eu
+DAFEIYU_ENTRY=$(readlink -f -- "$0")
+DAFEIYU_ROOT=$(CDPATH= cd -- "$(dirname -- "$DAFEIYU_ENTRY")" && pwd)
+export DSH_PET_ELECTRON_PATH="$DAFEIYU_ROOT/runtime/electron/electron"
+export ELECTRON_RUN_AS_NODE=1
+export PATH="$HOME/.local/bin:$PATH"
+exec "$DSH_PET_ELECTRON_PATH" "$DAFEIYU_ROOT/lib/desktop.js" "$@"

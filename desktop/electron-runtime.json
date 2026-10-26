@@ -1,0 +1,6 @@
+{
+  "version": "43.3.0",
+  "sha256": "f4987e9f045e46b117f0805d6ba4dc524e2abb2c2e33660f175bb39564bd3dae",
+  "source": "electron/electron v43.3.0 official release",
+  "platform": "linux-x64"
+}

@@ -1,0 +1,145 @@
+/** 使用用户自行配置的 OpenAI 兼容接口生成文本，不依赖 Codex 登录或本机会话。 */
+export const DEFAULT_AI_SETTINGS = {
+  baseUrl: 'https://api.openai.com/v1',
+  model: '',
+  apiKey: '',
+};
+
+/** 规范化接口设置；保留已存密钥，并允许用户显式清除。 */
+export function normalizeAiSettings(input = {}, current = {}) {
+  const baseUrl = String(input.baseUrl ?? current.baseUrl ?? DEFAULT_AI_SETTINGS.baseUrl).trim().replace(/\/+$/, '');
+  const model = String(input.model ?? current.model ?? '').trim();
+  let apiKey = typeof current.apiKey === 'string' ? current.apiKey : '';
+  if (input.clearApiKey === true) {
+    apiKey = '';
+  } else if (typeof input.apiKey === 'string' && input.apiKey.trim() !== '') {
+    apiKey = input.apiKey.trim();
+  }
+  const parsed = new URL(baseUrl);
+  if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('接口地址必须使用 http 或 https');
+  if (model.length > 200) throw new Error('模型名称不能超过 200 个字符');
+  if (apiKey.length > 8192) throw new Error('API 密钥过长');
+  return { baseUrl: parsed.href.replace(/\/+$/, ''), model, apiKey };
+}
+
+/** 生成可返回给设置页的公开信息，永不包含密钥正文。 */
+export function publicAiSettings(settings) {
+  return {
+    baseUrl: settings.baseUrl,
+    model: settings.model,
+    hasApiKey: Boolean(settings.apiKey),
+    configured: Boolean(settings.baseUrl && settings.model),
+  };
+}
+
+/** 兼容完整的 chat/completions 地址和常见的 /v1 基地址。 */
+function completionUrl(baseUrl) {
+  const url = new URL(baseUrl);
+  if (!url.pathname.replace(/\/+$/, '').endsWith('/chat/completions')) {
+    url.pathname = url.pathname.replace(/\/+$/, '') + '/chat/completions';
+  }
+  return url.href;
+}
+
+/** 从字符串或 DSH 文本块数组中提取纯文本。 */
+function contentText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter(block => block && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string')
+    .map(block => block.text)
+    .join('\n');
+}
+
+/** 把宿主消息转换为 OpenAI 兼容的消息数组。 */
+export function apiMessages(system, messages = []) {
+  const output = [];
+  if (typeof system === 'string' && system.trim()) output.push({ role: 'system', content: system.trim() });
+  for (const message of messages) {
+    if (!message || !['user', 'assistant'].includes(message.role)) continue;
+    const text = contentText(message.content);
+    if (text) output.push({ role: message.role, content: text });
+  }
+  return output;
+}
+
+/** 读取兼容接口的文本正文，并给出可操作的错误信息。 */
+function responseText(data) {
+  const content = data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text;
+  const text = contentText(content).trim();
+  if (!text) throw new Error('接口没有返回正文，请检查模型名称和接口兼容性');
+  return text;
+}
+
+/** 执行一次非流式 Chat Completions 请求。 */
+async function requestText(settings, options, fetchImpl, timeoutMs) {
+  if (!settings.model) throw new Error('请先填写模型名称');
+  const controllerSignal = options.signal
+    ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
+    : AbortSignal.timeout(timeoutMs);
+  const headers = { 'content-type': 'application/json' };
+  if (settings.apiKey) headers.authorization = `Bearer ${settings.apiKey}`;
+  const response = await fetchImpl(completionUrl(settings.baseUrl), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model: settings.model,
+      messages: apiMessages(options.system, options.messages),
+      stream: false,
+    }),
+    signal: controllerSignal,
+  });
+  const raw = await response.text();
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new Error(`接口返回了非 JSON 内容（HTTP ${response.status}）`);
+  }
+  if (!response.ok) {
+    const reason = data?.error?.message || data?.message || `HTTP ${response.status}`;
+    throw new Error(String(reason).replace(/\s+/g, ' ').slice(0, 240));
+  }
+  return responseText(data);
+}
+
+/** 建立宿主期望的 AsyncIterable 模型服务，并记录最近一次真实调用状态。 */
+export function createApiLlm({ loadSettings, fetchImpl = fetch, timeoutMs = 60000 } = {}) {
+  const status = { backend: 'openai-compatible', busy: false, lastSuccessAt: null, lastError: null };
+  if (typeof loadSettings !== 'function') throw new Error('缺少接口设置读取器');
+  return {
+    status,
+    listProviders: () => [{ id: 'openai-compatible', name: 'OpenAI 兼容接口' }],
+    listModels: async () => [{ id: loadSettings().model || 'custom', name: '用户自定义模型' }],
+    resolveModelInfo: async () => ({ reasoningEfforts: false }),
+    /** 测试尚未保存的表单配置；测试失败不会覆盖正式生成状态。 */
+    async test(settings) {
+      const started = Date.now();
+      const reply = await requestText(
+        settings,
+        { system: '只回复 OK。', messages: [{ role: 'user', content: '连接测试' }] },
+        fetchImpl,
+        Math.min(timeoutMs, 20000),
+      );
+      return { reply, latencyMs: Date.now() - started };
+    },
+    /** 生成文本后交回原项目的气泡、动画和记忆流程。 */
+    async *stream(options) {
+      if (status.busy) throw new Error('大肥鱼正在想上一句话，请稍后再试');
+      status.busy = true;
+      try {
+        const text = await requestText(loadSettings(), options, fetchImpl, timeoutMs);
+        status.lastSuccessAt = new Date().toISOString();
+        status.lastError = null;
+        yield { type: 'text', text };
+      } catch (error) {
+        status.lastError = error?.name === 'TimeoutError'
+          ? '接口请求超时，请检查网络或接口地址'
+          : String(error?.message || error).trim().slice(0, 240);
+        throw new Error(status.lastError);
+      } finally {
+        status.busy = false;
+      }
+    },
+  };
+}
