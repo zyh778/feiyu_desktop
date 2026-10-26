@@ -98,6 +98,8 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .ai-state{font-size:12px;color:var(--muted);margin:8px 0 0}
 .ai-state[data-state=ok]{color:#2d8a63}
 .ai-state[data-state=error]{color:var(--danger)}
+#shortcut-state[data-state=error]{color:var(--danger)}
+#save-shortcut{flex:none;padding:6px 10px}
 footer{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-top:14px;color:var(--muted);font-size:12px;line-height:1.8}
 footer a{color:var(--accent-text)}
 #notice{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--surface);padding:10px 18px;border-radius:8px;display:none;max-width:90%;z-index:10;box-shadow:var(--shadow)}
@@ -144,6 +146,12 @@ footer a{color:var(--accent-text)}
       <label class="switch"><span>固定位置，关闭自动漫游</span><input id="fixed" type="checkbox"></label>
       <label class="switch"><span>登录 Ubuntu 后自动启动</span><input id="autostart" type="checkbox"></label>
       <p id="autostart-hint" class="hint">登录桌面后自动启动桌宠，不会自动打开设置。</p>
+      <div class="field">
+        <span><label for="assistant-shortcut">快捷问答快捷键</label></span>
+        <div class="input-row"><input id="assistant-shortcut" type="text" placeholder="Ctrl+Alt+Space" autocomplete="off" spellcheck="false" maxlength="100" disabled><button id="save-shortcut" type="button" disabled>应用</button></div>
+        <p class="hint">全局生效；填写 Ctrl+Alt+Q 等组合，留空关闭。</p>
+        <p id="shortcut-state" class="hint" role="status">等待后台注册快捷键…</p>
+      </div>
       <button id="save" class="primary" disabled><svg class="icon"><use href="#i-check"></use></svg>保存设置</button>
     </div>
   </section>
@@ -183,6 +191,7 @@ footer a{color:var(--accent-text)}
 <script>
 let config, aiSettings, appSettings, actions=[];
 let aiDirty=false, discoveredModels=[], modelRequest=null, manualModel=false;
+let shortcutDirty=false, shortcutError='', shortcutSaving=false;
 const themeKey='dafeiyu-theme';
 const systemDark=matchMedia('(prefers-color-scheme: dark)');
 const element=id=>document.getElementById(id);
@@ -241,9 +250,33 @@ function syncAiSettings(ai){
   aiSettings=ai;updateAiState();if(changed)void fetchModels();
 }
 /** 将登录启动设置同步到表单。 */
-function updateAppSettingsState(){element('autostart').checked=appSettings.autostartEnabled===true;element('autostart').disabled=appSettings.autostartAvailable!==true;element('autostart-hint').textContent=appSettings.autostartAvailable?'登录桌面后自动启动桌宠，不会自动打开设置。':'当前系统暂不支持自动启动。';}
+function updateAppSettingsState(){element('autostart').checked=appSettings.autostartEnabled===true;element('autostart').disabled=appSettings.autostartAvailable!==true;element('autostart-hint').textContent=appSettings.autostartAvailable?'登录桌面后自动启动桌宠，不会自动打开设置。':'当前系统暂不支持自动启动。';updateShortcutState(appSettings);}
+/** 注册状态来自后台，不把“保存成功”误当作系统已经接受快捷键。 */
+function updateShortcutState(settings){
+  if(!settings)return;
+  const shortcut=settings.assistantShortcut??'Control+Alt+Space';
+  if(!shortcutDirty)element('assistant-shortcut').value=shortcut.replaceAll('Control','Ctrl').replaceAll('Command','Cmd');
+  element('assistant-shortcut').disabled=shortcutSaving;element('save-shortcut').disabled=shortcutSaving;
+  const state=settings.shortcutStatus||{};
+  const error=shortcutError||state.error||'';
+  element('shortcut-state').dataset.state=error?'error':'';
+  const active=String(state.activeShortcut||'').replaceAll('Control','Ctrl').replaceAll('Command','Cmd').replace('Space','空格');
+  element('shortcut-state').textContent=error+(error&&state.registered?' 当前仍可使用 '+active+'。':'')||
+    (shortcutDirty?'修改后点击「应用」，无需重启。':!shortcut?'快捷键已关闭。':state.registered?'已启用：'+active+'。':'等待后台注册快捷键…');
+}
+/** 专门保存快捷键，不覆盖尚未保存的桌宠外观或自启选项。 */
+async function saveShortcut(){
+  const button=element('save-shortcut');shortcutSaving=true;button.disabled=true;shortcutError='';element('assistant-shortcut').disabled=true;
+  try{
+    const result=await request('/desktop/app-settings',{method:'POST',body:JSON.stringify({assistantShortcut:element('assistant-shortcut').value})});
+    if(typeof result.assistantShortcut!=='string')throw new Error('请先重启大肥鱼以启用快捷键服务');
+    appSettings=result;shortcutDirty=false;updateShortcutState(result);
+    notice(result.assistantShortcut?'快捷键已生效':'快捷键已关闭');
+  }catch(error){shortcutError=error.message;updateShortcutState(appSettings);}
+  finally{shortcutSaving=false;updateShortcutState(appSettings);}
+}
 /** 显示真实模型调用状态，不依赖外部登录或工作日志。 */
-async function refreshStatus(){try{const status=await request('/desktop/status');const ai=status.ai;syncAiSettings(ai);element('status').textContent='接口：'+(ai.configured?ai.model+' · '+ai.baseUrl:'尚未配置，请填写接口地址和模型')+'\nAI：'+(!ai.configured?'等待配置':ai.busy?'正在生成…':ai.lastError?'调用失败：'+ai.lastError:ai.lastSuccessAt?'已成功生成，最近 '+new Date(ai.lastSuccessAt).toLocaleTimeString():'已就绪');}catch(error){element('status').textContent=error.message;}}
+async function refreshStatus(){try{const status=await request('/desktop/status');const ai=status.ai;syncAiSettings(ai);updateShortcutState(status.app);element('status').textContent='接口：'+(ai.configured?ai.model+' · '+ai.baseUrl:'尚未配置，请填写接口地址和模型')+'\nAI：'+(!ai.configured?'等待配置':ai.busy?'正在生成…':ai.lastError?'调用失败：'+ai.lastError:ai.lastSuccessAt?'已成功生成，最近 '+new Date(ai.lastSuccessAt).toLocaleTimeString():'已就绪');}catch(error){element('status').textContent=error.message;}}
 /** 保存桌宠外观、位置和自动碎碎念周期。 */
 async function save(){const button=element('save');button.disabled=true;try{const period=Number(element('period').value);if(!Number.isFinite(period)||period<30||period>86400)throw new Error('碎碎念间隔应为 30 至 86400 秒');const pet={...config.pets[0],name:element('name').value.trim()||'大肥鱼',size:Number(element('size').value),fixedEnabled:element('fixed').checked,whisperEnabled:element('whisper').checked,position:{...config.pets[0].position,corner:element('corner').value}};const updated=await request('/dsh-pet-7340/config',{method:'PUT',body:JSON.stringify({...config,pets:[pet,...config.pets.slice(1)],confineToScreen:element('throw-scope').value==='single',eventsRefreshSec:{...config.eventsRefreshSec,whisper:period}})});config=updated.main;await request('/desktop/preferences',{method:'POST',body:JSON.stringify({whisperSec:period})});appSettings=await request('/desktop/app-settings',{method:'POST',body:JSON.stringify({autostartEnabled:element('autostart').checked})});updateAppSettingsState();notice('已保存，宠物配置正在更新');}catch(error){notice(error.message);}finally{button.disabled=false;}}
 /** 保存用户自建接口；密钥留空时保留已有值，不把密钥回传到页面。 */
@@ -261,6 +294,8 @@ element('api-model-select').onchange=()=>{element('api-model').value=element('ap
 element('api-model').oninput=()=>{aiDirty=true;};
 element('api-base').addEventListener('input',invalidateModels);
 element('api-key').addEventListener('input',invalidateModels);
+element('assistant-shortcut').addEventListener('input',()=>{shortcutDirty=true;shortcutError='';updateShortcutState(appSettings);});
+element('save-shortcut').onclick=saveShortcut;
 // 用户未手动选择时实时跟随系统主题，选择后保持个人偏好。
 applyTheme(document.documentElement.dataset.theme==='dark');element('dark-theme').onchange=()=>applyTheme(element('dark-theme').checked,true);systemDark.addEventListener('change',event=>{try{if(!localStorage.getItem(themeKey))applyTheme(event.matches);}catch{applyTheme(event.matches);}});
 // 密钥只在用户主动点击时短暂显示，默认保持密码框。

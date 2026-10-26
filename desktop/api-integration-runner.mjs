@@ -76,6 +76,9 @@ try {
   results.push({ name: '独立版启动', ok: health.actions === 106 });
 
   const initialApp = await request(instance.port, '/desktop/app-settings');
+  results.push({name:'默认快捷键配置可读取且不泄露后台令牌',ok:initialApp.assistantShortcut==='Control+Alt+Space'&&!JSON.stringify(initialApp).includes('helperToken')});
+  const unauthorizedControl=await fetch(`http://127.0.0.1:${instance.port}/desktop/shortcut/connect`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({port:12345,pid:1})});
+  results.push({name:'后台快捷键控制通道拒绝未授权注册',ok:unauthorizedControl.status===403});
   results.push({
     name: '启动设置默认值',
     ok: initialApp.autostartAvailable === true && initialApp.autostartEnabled === false,

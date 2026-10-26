@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { apiMessages, createApiLlm, normalizeAiSettings, publicAiSettings } from './api-llm.mjs';
-import { autostartDesktopEntry, normalizeAppSettings } from './app-settings.mjs';
+import { autostartDesktopEntry, DEFAULT_APP_SETTINGS, normalizeAppSettings } from './app-settings.mjs';
 
 /** 启动一次性兼容接口，返回真实本机地址和关闭函数。 */
 async function mockApi(handler) {
@@ -135,11 +135,14 @@ test('设置页提供单屏与跨屏甩抛选项并接入保存', async () => {
 
 test('启动设置校验并保留默认值', () => {
   assert.deepEqual(normalizeAppSettings({}), {
-    autostartEnabled: false,
+    ...DEFAULT_APP_SETTINGS,
   });
   assert.deepEqual(normalizeAppSettings({ autostartEnabled: true }), {
-    autostartEnabled: true,
+    ...DEFAULT_APP_SETTINGS, autostartEnabled: true,
   });
+  assert.equal(normalizeAppSettings({ autostartEnabled: false }, { autostartEnabled: true, assistantShortcut: 'Ctrl+Alt+Q' }).assistantShortcut, 'Control+Alt+Q');
+  assert.equal(normalizeAppSettings({ assistantShortcut: '' }, { whisperSec: 300 }).assistantShortcut, '');
+  assert.throws(() => normalizeAppSettings({ assistantShortcut: 'A' }), /快捷键/);
 });
 
 test('登录自启文件包含安全的 Exec 和标记', () => {

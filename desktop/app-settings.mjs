@@ -1,13 +1,17 @@
 /** 独立桌面版的应用启动设置：纯逻辑，便于测试和复用。 */
+import shortcuts from './assistant-shortcut.cjs';
+const { DEFAULT_ASSISTANT_SHORTCUT, normalizeAssistantShortcut } = shortcuts;
 export const DEFAULT_APP_SETTINGS = {
   autostartEnabled: false,
+  assistantShortcut: DEFAULT_ASSISTANT_SHORTCUT,
 };
 
 /** 规范化设置并拒绝非法布尔值。 */
 export function normalizeAppSettings(input = {}, current = DEFAULT_APP_SETTINGS) {
-  const autostartEnabled = input.autostartEnabled ?? current.autostartEnabled;
+  const autostartEnabled = input.autostartEnabled ?? current.autostartEnabled ?? DEFAULT_APP_SETTINGS.autostartEnabled;
   if (typeof autostartEnabled !== 'boolean') throw new Error('autostartEnabled 必须是布尔值');
-  return { autostartEnabled };
+  const assistantShortcut = normalizeAssistantShortcut(Object.hasOwn(input, 'assistantShortcut') ? input.assistantShortcut : current.assistantShortcut ?? DEFAULT_ASSISTANT_SHORTCUT);
+  return { autostartEnabled, assistantShortcut };
 }
 
 /** 生成 XDG 登录自启文件；Exec 路径按 Desktop Entry 规则转义。 */

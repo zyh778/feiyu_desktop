@@ -1,5 +1,5 @@
 /** 在隔离显示中驱动真实 X11 输入，比较窗口实际坐标，避免只测内部状态的假通过。 */
-const { app, BrowserWindow, shell, screen } = require('electron');
+const { app, BrowserWindow, shell, screen, globalShortcut } = require('electron');
 const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
 const assert = require('node:assert/strict');
@@ -248,9 +248,72 @@ app.whenReady().then(async () => {
       assert.equal(assistantWindows().length,0,'按 ESC 后助手窗口没有关闭');
       return {centered:true,autoHide:true,reusable:true};
     });
+    /** 快捷键测试请求经过真实宿主、私有控制通道和 Electron 全局注册。 */
+    const shortcutSettings = async value => {
+      const response=await fetch(new URL('/desktop/app-settings',process.env.DSH_PET_SITE_URL),value===undefined?{}:{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({assistantShortcut:value})});
+      return {status:response.status,data:await response.json()};
+    };
+    /** 确认由键盘实际唤起窗口，不能只断言接口返回成功。 */
+    const wakeWithShortcut = async shortcut => {
+      mouse('key','--clearmodifiers',shortcut);
+      for(let index=0;index<50&&assistantWindows(true).length===0;index++)await sleep(100);
+      const ids=assistantWindows(true);assert.equal(ids.length,1,'全局快捷键未唤起助手');
+      for(let index=0;index<30&&mouse('getactivewindow')!==ids[0];index++)await sleep(100);
+      assert.equal(mouse('getactivewindow'),ids[0],'助手没有获得键盘焦点');
+      return ids[0];
+    };
+    /** 关闭助手后等待子进程退出，下一次按键覆盖首次创建路径。 */
+    const closeAssistant = async () => {
+      const ids=assistantWindows(true);
+      if(ids.length){mouse('windowactivate',ids[0]);mouse('key','--clearmodifiers','Escape');}
+      for(let index=0;index<40&&assistantWindows().length;index++)await sleep(100);
+      assert.equal(assistantWindows().length,0);await sleep(150);
+    };
+    await check('全局快捷键：桌宠隐藏且其他窗口聚焦时仍可唤起并复用助手',async()=>{
+      let current;
+      for(let index=0;index<50;index++){current=await shortcutSettings();if(current.data.shortcutStatus?.registered)break;await sleep(100);}
+      assert.equal(current.data.assistantShortcut,'Control+Alt+Space');
+      assert.equal(current.data.shortcutStatus?.registered,true,'默认快捷键未注册');
+      window.hide();
+      try{
+        const settings=settingsWindows(true);if(settings.length)mouse('windowactivate',settings[0]);
+        const first=await wakeWithShortcut('ctrl+alt+space');
+        assert.equal(await wakeWithShortcut('ctrl+alt+space'),first,'重复按键创建了重复窗口');
+        if(settings.length){mouse('windowactivate',settings[0]);for(let index=0;index<30&&assistantWindows(true).length;index++)await sleep(100);}
+        assert.equal(await wakeWithShortcut('ctrl+alt+space'),first,'隐藏后没有复用原窗口');
+        await closeAssistant();
+        return {focused:true,reused:true};
+      }finally{window.showInactive();}
+    });
+    await check('全局快捷键：修改立即生效并持久化，旧键释放',async()=>{
+      const result=await shortcutSettings('Ctrl+Alt+Q');
+      assert.equal(result.status,200);assert.equal(result.data.shortcutStatus.activeShortcut,'Control+Alt+Q');
+      const saved=JSON.parse(fs.readFileSync(require('node:path').join(process.env.DAFEIYU_DATA_DIR,'preferences.json'),'utf8'));
+      assert.equal(saved.assistantShortcut,'Control+Alt+Q');
+      mouse('key','--clearmodifiers','ctrl+alt+space');await sleep(250);
+      assert.equal(assistantWindows().length,0,'旧快捷键没有释放');
+      await wakeWithShortcut('ctrl+alt+q');await closeAssistant();
+      return {saved:true};
+    });
+    await check('全局快捷键：冲突不覆盖旧配置，旧快捷键仍可使用',async()=>{
+      assert.ok(globalShortcut.register('Control+Alt+J',()=>{}),'无法设置测试占用键');
+      try{
+        const result=await shortcutSettings('Ctrl+Alt+J');assert.equal(result.status,409);assert.match(result.data.error,/占用|支持/);
+        const current=await shortcutSettings();assert.equal(current.data.assistantShortcut,'Control+Alt+Q');
+        assert.equal(current.data.shortcutStatus.activeShortcut,'Control+Alt+Q');
+        await wakeWithShortcut('ctrl+alt+q');await closeAssistant();
+        return {oldShortcutRetained:true};
+      }finally{globalShortcut.unregister('Control+Alt+J');}
+    });
+    await check('全局快捷键：留空禁用后不再响应，可重新启用',async()=>{
+      const disabled=await shortcutSettings('');assert.equal(disabled.status,200);assert.equal(disabled.data.shortcutStatus.registered,false);
+      mouse('key','--clearmodifiers','ctrl+alt+q');await sleep(250);assert.equal(assistantWindows().length,0);
+      const enabled=await shortcutSettings('Ctrl+Alt+Space');assert.equal(enabled.data.shortcutStatus.registered,true);
+      await wakeWithShortcut('ctrl+alt+space');await closeAssistant();return {disabled:true,reenabled:true};
+    });
   } catch(error) { results.push({name:'测试启动',ok:false,error:error.stack}); }
   finally { try{mouse('mouseup','1');}catch{} }
-  fs.writeFileSync(process.env.DAFEIYU_INTERACTION_REPORT,JSON.stringify({results,passed:results.length===9&&results.every(r=>r.ok)},null,2));
+  fs.writeFileSync(process.env.DAFEIYU_INTERACTION_REPORT,JSON.stringify({results,passed:results.length===13&&results.every(r=>r.ok)},null,2));
   // 退出会销毁当前驱动进程，成功与否交给外部 runner 检查。
   if(clickMenu)await clickMenu('退出大肥鱼');
 });

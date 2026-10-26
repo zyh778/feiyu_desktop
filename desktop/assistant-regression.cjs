@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { nativeWindowId } = require('../runtime/electron-helper/x11-taskbar.js');
+const { normalizeAssistantShortcut } = require('./assistant-shortcut.cjs');
 
 if (!process.env.DISPLAY || process.env.DISPLAY === ':1') throw new Error('请通过 npm run test:assistant 启动隔离显示');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'dafeiyu-assistant-test-'));
@@ -20,6 +21,10 @@ let selectedModel = 'Test Model';
 let modelsUnavailable = false;
 let modelsReads = 0;
 let settingsOpenRequests = 0;
+let savedShortcut = 'Control+Alt+Space';
+/** 模拟后台对设置表单的确认；真正的系统注册另由完整交互回归覆盖。 */
+const publicApp = () => ({ autostartEnabled: false, autostartAvailable: true, assistantShortcut: savedShortcut,
+  shortcutStatus: { registered: Boolean(savedShortcut), activeShortcut: savedShortcut, error: '' } });
 const modelCatalog = [{ id: 'model-b', name: 'Model B' }, { id: 'Test Model', name: 'Test Model' }];
 /** 两个页面共享同一个已保存模型，用来验证真实选择操作与跨窗口同步。 */
 const publicAi = () => ({ baseUrl: 'https://models.test/v1', model: selectedModel, configured: true, hasApiKey: true });
@@ -83,13 +88,20 @@ const server = createServer(async (req, res) => {
   res.setHeader('content-type', 'application/json');
   if (req.url === '/desktop/open-settings') { settingsOpenRequests++;return res.end('{}'); }
   if (req.url === '/desktop/ai' && req.method === 'GET') return res.end(JSON.stringify(publicAi()));
-  if (req.url === '/desktop/status') return res.end(JSON.stringify({ ai: publicAi() }));
-  if (req.url === '/desktop/app-settings') return res.end(JSON.stringify({ autostartEnabled: false, autostartAvailable: true }));
+  if (req.url === '/desktop/status') return res.end(JSON.stringify({ ai: publicAi(), app: publicApp() }));
+  if (req.url === '/desktop/app-settings' && req.method === 'GET') return res.end(JSON.stringify(publicApp()));
   if (req.url === '/desktop/actions') return res.end('[]');
   if (req.url === '/dsh-pet-7340/config') return res.end(JSON.stringify({ main: { pets: [{ id: 'dafeiyu', name: '大肥鱼', size: 306, position: { corner: 'bottom-right' } }], eventsRefreshSec: { whisper: 300 }, animations: { idle: ['待机'] } } }));
   let raw = '';
   for await (const chunk of req) raw += chunk;
   const payload = raw ? JSON.parse(raw) : {};
+  if (req.url === '/desktop/app-settings') {
+    try {
+      const shortcut = normalizeAssistantShortcut(payload.assistantShortcut);
+      if (shortcut === 'Control+Alt+J') { res.statusCode = 409;return res.end(JSON.stringify({ error: '快捷键已被占用，旧键保持可用' })); }
+      savedShortcut = shortcut;return res.end(JSON.stringify(publicApp()));
+    } catch (error) { res.statusCode = 400;return res.end(JSON.stringify({ error: error.message })); }
+  }
   if (req.url === '/desktop/ai/models') {
     modelsReads++;
     if (modelsUnavailable) { res.statusCode = 404;return res.end(JSON.stringify({ error: '服务不支持模型目录' })); }
@@ -336,6 +348,27 @@ async function run() {
       assert.equal(await settingsEval(`discoveredModels[0].id`), 'fresh-model');
       assert.equal(selectedModel, 'external-model', '预览模型列表不应保存表单');
     });
+    await check('设置页可修改或禁用快捷键，冲突提示不会被状态刷新覆盖', async () => {
+      const settingsEval = code => settingsWindow.webContents.executeJavaScript(code);
+      const draft = await settingsEval(`document.getElementById('api-base').value`);
+      await settingsEval(`document.getElementById('assistant-shortcut').value='Ctrl+Alt+K';document.getElementById('assistant-shortcut').dispatchEvent(new Event('input'));document.getElementById('save-shortcut').click();true`);
+      await until(() => settingsEval(`!shortcutSaving && document.getElementById('shortcut-state').textContent.includes('已启用')`), '快捷键设置没有生效');
+      assert.equal(savedShortcut, 'Control+Alt+K');
+      assert.equal(await settingsEval(`document.getElementById('api-base').value`), draft, '保存快捷键覆盖了 AI 草稿');
+      settingsWindow.show();settingsWindow.focus();await sleep(200);
+      await settingsEval(`document.getElementById('assistant-shortcut').scrollIntoView({block:'center'});true`);
+      await sleep(150);
+      assert.ok(await settingsEval(`(() => {const rect=document.getElementById('assistant-shortcut').getBoundingClientRect();return rect.top>=0 && rect.bottom<=innerHeight;})()`), '快捷键输入区无法滚动到可见位置');
+      fs.writeFileSync(path.join(scratch, 'settings-shortcut.png'), (await settingsWindow.webContents.capturePage()).toPNG());
+      await settingsEval(`document.getElementById('assistant-shortcut').value='Ctrl+Alt+J';document.getElementById('assistant-shortcut').dispatchEvent(new Event('input'));document.getElementById('save-shortcut').click();true`);
+      await until(() => settingsEval(`!shortcutSaving && document.getElementById('shortcut-state').textContent.includes('占用')`), '快捷键冲突没有提示');
+      await settingsEval('refreshStatus()');
+      assert.equal(savedShortcut, 'Control+Alt+K');
+      assert.ok(await settingsEval(`document.getElementById('shortcut-state').textContent.includes('占用')`));
+      await settingsEval(`document.getElementById('assistant-shortcut').value='';document.getElementById('assistant-shortcut').dispatchEvent(new Event('input'));document.getElementById('save-shortcut').click();true`);
+      await until(() => settingsEval(`!shortcutSaving && document.getElementById('shortcut-state').textContent.includes('已关闭')`), '无法关闭快捷键');
+      assert.equal(savedShortcut, '');
+    });
     await check('ESC 正常关闭助手窗口', async () => {
       await show();
       mouse('key', '--clearmodifiers', 'Escape');
@@ -344,7 +377,7 @@ async function run() {
   } catch (error) { results.push({ name: '测试启动', ok: false, error: error.stack }); }
   finally {
     try { mouse('mouseup', 1); } catch {}
-    const passed = results.length === 18 && results.every(result => result.ok);
+    const passed = results.length === 19 && results.every(result => result.ok);
     fs.writeFileSync(path.join(scratch, 'result.json'), JSON.stringify({ passed, results }, null, 2));
     console.log(JSON.stringify({ passed, report: path.join(scratch, 'result.json') }));
     server.close();

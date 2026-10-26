@@ -45,7 +45,7 @@ try {
   );
   process.exit(3);
 }
-const { app, BrowserWindow, ipcMain, screen, shell, protocol, Tray, Menu, nativeImage } = electronApi;
+const { app, BrowserWindow, ipcMain, screen, shell, protocol, Tray, Menu, nativeImage, globalShortcut } = electronApi;
 const path = require('node:path');
 const { createServer } = require('node:http');
 let tray = null;
@@ -53,6 +53,8 @@ let trayProcess = null;
 let useElectronTray = false;
 let appQuitting = false;
 let trayControlServer = null;
+let assistantShortcut = null;
+let shortcutConnectTimer = null;
 
 const { createX11PointerReader } = require('./x11-pointer.js');
 let x11Pointer = null;
@@ -62,6 +64,8 @@ catch (error) { console.error('[大肥鱼] X11 实时鼠标读取不可用：', 
 function cursorPoint() { return x11Pointer?.read() || screen.getCursorScreenPoint(); }
 app.on('will-quit', () => {
   appQuitting = true;
+  clearTimeout(shortcutConnectTimer);
+  assistantShortcut?.dispose();
   trayProcess?.kill();
   trayProcess = null;
   trayControlServer?.close();
@@ -373,9 +377,26 @@ function prepareGnomePanelIcons() {
 /** 启动仅本机可访问的临时控制端口，供 Ayatana 托盘控制桌宠显隐。 */
 async function startTrayControlServer() {
   return new Promise((resolve, reject) => {
-    trayControlServer = createServer((req, res) => {
+    trayControlServer = createServer(async (req, res) => {
       if (req.method !== 'POST') {
         res.writeHead(405).end();
+        return;
+      }
+      if (req.url === '/assistant-shortcut' && assistantShortcut) {
+        // 配置快捷键的控制能力仅交给启动本进程的宿主，不开放给任意本机页面。
+        const token = process.env.DAFEIYU_HELPER_TOKEN;
+        if (!token || req.headers.authorization !== `Bearer ${token}`) { res.writeHead(403).end();return; }
+        try {
+          let raw = '';
+          for await (const chunk of req) {
+            raw += chunk;
+            if (Buffer.byteLength(raw) > 1024) throw new Error('快捷键请求过大');
+          }
+          const result = assistantShortcut.apply(JSON.parse(raw).shortcut);
+          res.writeHead(200, { 'content-type': 'application/json' });res.end(JSON.stringify(result));
+        } catch (error) {
+          res.writeHead(400, { 'content-type': 'application/json' });res.end(JSON.stringify({ error: error.message }));
+        }
         return;
       }
       if (req.url === '/show') setPetWindowsVisible(true);
@@ -394,6 +415,24 @@ async function startTrayControlServer() {
       resolve(`http://127.0.0.1:${port}`);
     });
   });
+}
+
+/** Helper 首次启动或重载时重新连接宿主，让保存的快捷键重新注册。 */
+async function connectAssistantShortcut(controlUrl) {
+  if (!assistantShortcut || appQuitting) return;
+  try {
+    const response = await fetch(new URL('/desktop/shortcut/connect', process.env.DSH_PET_SITE_URL), {
+      method: 'POST', headers: { authorization: `Bearer ${process.env.DAFEIYU_HELPER_TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ port: Number(new URL(controlUrl).port), pid: process.pid }), signal: AbortSignal.timeout(4000),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const state = await response.json();
+    if (state.error) console.error('[大肥鱼] 全局快捷键：', state.error);
+  } catch (error) {
+    if (appQuitting) return;
+    console.error('[大肥鱼] 快捷键后台连接失败，稍后重试：', error.message);
+    shortcutConnectTimer = setTimeout(() => void connectAssistantShortcut(controlUrl), 2000);
+  }
 }
 
 /** 创建常驻托盘入口；托盘菜单负责设置、显隐、重载和退出。 */
@@ -893,9 +932,17 @@ app.whenReady().then(async () => {
     startBridgeCallback(); // 宿主应答回调服务器（stdin 在 Electron 主进程不可用，改走本地 HTTP）
   }
 
+  if (process.env.DAFEIYU_DESKTOP === '1' && process.env.DAFEIYU_HELPER_TOKEN) {
+    const { createAssistantShortcut } = require('../../desktop/assistant-shortcut.cjs');
+    assistantShortcut = createAssistantShortcut(globalShortcut, async () => {
+      const response = await requestHostControl('/desktop/open-assistant');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    });
+  }
   const controlUrl = await startTrayControlServer();
   createPetWindows();
   createTray(controlUrl);
+  void connectAssistantShortcut(controlUrl);
 
   // 宠物窗口跟随：renderer 逐帧上报窗口内容区位置/尺寸
   ipcMain.on('pet:set-bounds', (event, bounds) => {

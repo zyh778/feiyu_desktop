@@ -2,6 +2,7 @@
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile, readdir, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -167,6 +168,32 @@ async function main() {
   let closing = false;
   let server;
   let appSettings = readAppSettings();
+  const helperToken = randomBytes(24).toString('hex');
+  process.env.DAFEIYU_HELPER_TOKEN = helperToken;
+  let shortcutControl = null;
+  let shortcutState = { activeShortcut: '', registered: false, error: '' };
+  let updatingAppSettings = false;
+
+  /** 只连接持有启动令牌的本机 Helper；控制地址与令牌不返回给页面。 */
+  async function applyAssistantShortcut(shortcut) {
+    if (!shortcutControl) throw new Error('全局快捷键服务尚未就绪，请稍后重试');
+    const response = await fetch(`http://127.0.0.1:${shortcutControl.port}/assistant-shortcut`, {
+      method: 'POST', headers: { authorization: `Bearer ${helperToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ shortcut }), signal: AbortSignal.timeout(2500),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || '无法更新全局快捷键');
+    shortcutState = { activeShortcut: result.activeShortcut, registered: result.registered === true, error: result.error || '' };
+    return result;
+  }
+
+  /** Helper 重载或退出期间不把旧的注册状态误报为可用。 */
+  function assistantShortcutStatus() {
+    if (shortcutControl) {
+      try { process.kill(shortcutControl.pid, 0);return shortcutState; } catch {}
+    }
+    return { activeShortcut: '', registered: false, error: appSettings.assistantShortcut ? '等待桌宠后台注册快捷键' : '' };
+  }
 
   try { applyAutostart(appSettings.autostartEnabled); }
   catch (error) { logger.warn(`应用开机自启设置失败：${error.message}`); }
@@ -229,6 +256,7 @@ async function main() {
         ...appSettings,
         autostartAvailable: process.platform === 'linux',
         autostartEnabled: process.platform === 'linux' && existsSync(AUTOSTART_FILE),
+        shortcutStatus: assistantShortcutStatus(),
       },
       config: paths.userFile,
       initializationFailures: context.failures,
@@ -288,11 +316,37 @@ async function main() {
         json(res, 200, await llm.test(settings));
       } else if (url.pathname === '/desktop/app-settings' && req.method === 'GET') {
         json(res, 200, status().app);
+      } else if (url.pathname === '/desktop/shortcut/connect' && req.method === 'POST') {
+        if (req.headers.authorization !== `Bearer ${helperToken}`) { json(res, 403, { error: '不允许注册后台控制通道' });return; }
+        const input = await body(req);
+        if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535 || !Number.isInteger(input.pid) || input.pid < 1) throw new Error('后台控制通道无效');
+        if (updatingAppSettings) { json(res, 503, { error: '正在更新快捷键，请稍后连接' });return; }
+        updatingAppSettings = true;
+        try {
+          shortcutControl = { port: input.port, pid: input.pid };
+          const result = await applyAssistantShortcut(appSettings.assistantShortcut);
+          json(res, 200, result);
+        } finally { updatingAppSettings = false; }
       } else if (url.pathname === '/desktop/app-settings' && req.method === 'POST') {
         const input = await body(req);
-        appSettings = writeAppSettings(input);
-        applyAutostart(appSettings.autostartEnabled);
-        json(res, 200, status().app);
+        if (updatingAppSettings) { json(res, 409, { error: '应用设置正在更新，请稍后重试' });return; }
+        const next = normalizeAppSettings(input, appSettings);
+        updatingAppSettings = true;
+        let applied = false;
+        try {
+          if (Object.hasOwn(input, 'assistantShortcut')) {
+            const result = await applyAssistantShortcut(next.assistantShortcut);
+            if (!result.ok) { json(res, 409, { error: result.error, activeShortcut: result.activeShortcut });return; }
+            applied = true;
+          }
+          try { appSettings = writeAppSettings(next); }
+          catch (error) {
+            if (applied) await applyAssistantShortcut(appSettings.assistantShortcut);
+            throw error;
+          }
+          if (Object.hasOwn(input, 'autostartEnabled')) applyAutostart(appSettings.autostartEnabled);
+          json(res, 200, status().app);
+        } finally { updatingAppSettings = false; }
       } else if (url.pathname === '/desktop/open-settings' && req.method === 'POST') {
         openSettings(); json(res, 200, { ok: true });
       } else if (url.pathname === '/desktop/assistant' && req.method === 'GET') {
