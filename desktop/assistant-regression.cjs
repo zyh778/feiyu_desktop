@@ -364,10 +364,10 @@ async function run() {
       assert.equal(await settingsEval(`discoveredModels[0].id`), 'fresh-model');
       assert.equal(selectedModel, 'external-model', '预览模型列表不应保存表单');
     });
-    await check('设置页可修改或禁用快捷键，冲突提示不会被状态刷新覆盖', async () => {
+    await check('设置页可按键录入、修改或禁用快捷键，冲突提示不会被状态刷新覆盖', async () => {
       const settingsEval = code => settingsWindow.webContents.executeJavaScript(code);
       const draft = await settingsEval(`document.getElementById('api-base').value`);
-      await settingsEval(`document.getElementById('assistant-shortcut').value='Ctrl+Alt+K';document.getElementById('assistant-shortcut').dispatchEvent(new Event('input'));document.getElementById('save-shortcut').click();true`);
+      await settingsEval(`(() => {const input=document.getElementById('assistant-shortcut');input.focus();input.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,altKey:true,bubbles:true,cancelable:true}));document.getElementById('save-shortcut').click();return true;})()`);
       await until(() => settingsEval(`!shortcutSaving && document.getElementById('shortcut-state').textContent.includes('已启用')`), '快捷键设置没有生效');
       assert.equal(savedShortcut, 'Control+Alt+K');
       assert.equal(await settingsEval(`document.getElementById('api-base').value`), draft, '保存快捷键覆盖了 AI 草稿');
@@ -376,12 +376,12 @@ async function run() {
       await sleep(150);
       assert.ok(await settingsEval(`(() => {const rect=document.getElementById('assistant-shortcut').getBoundingClientRect();return rect.top>=0 && rect.bottom<=innerHeight;})()`), '快捷键输入区无法滚动到可见位置');
       fs.writeFileSync(path.join(scratch, 'settings-shortcut.png'), (await settingsWindow.webContents.capturePage()).toPNG());
-      await settingsEval(`document.getElementById('assistant-shortcut').value='Ctrl+Alt+J';document.getElementById('assistant-shortcut').dispatchEvent(new Event('input'));document.getElementById('save-shortcut').click();true`);
+      await settingsEval(`(() => {const input=document.getElementById('assistant-shortcut');input.focus();input.dispatchEvent(new KeyboardEvent('keydown',{key:'j',ctrlKey:true,altKey:true,bubbles:true,cancelable:true}));document.getElementById('save-shortcut').click();return true;})()`);
       await until(() => settingsEval(`!shortcutSaving && document.getElementById('shortcut-state').textContent.includes('占用')`), '快捷键冲突没有提示');
       await settingsEval('refreshStatus()');
       assert.equal(savedShortcut, 'Control+Alt+K');
       assert.ok(await settingsEval(`document.getElementById('shortcut-state').textContent.includes('占用')`));
-      await settingsEval(`document.getElementById('assistant-shortcut').value='';document.getElementById('assistant-shortcut').dispatchEvent(new Event('input'));document.getElementById('save-shortcut').click();true`);
+      await settingsEval(`document.getElementById('clear-shortcut').click();document.getElementById('save-shortcut').click();true`);
       await until(() => settingsEval(`!shortcutSaving && document.getElementById('shortcut-state').textContent.includes('已关闭')`), '无法关闭快捷键');
       assert.equal(savedShortcut, '');
     });

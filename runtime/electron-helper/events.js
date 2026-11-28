@@ -151,15 +151,20 @@ PetSprite.prototype.showWhisper = function showWhisper(text, image) {
       (image ? ' [' + image + ']' : ''),
   );
   this.stopMove();
+  // 新台词撤销上一条气泡的收缩动画和定时器，避免迟到回调清掉新内容。
+  if (this.whisperPopTimer !== null) { window.clearTimeout(this.whisperPopTimer); this.whisperPopTimer = null; }
+  this.bubble.classList.remove('is-popping');
   this.whisperOn = true;
   this.whisperView = S.whisperBubbleView({ ok: true, text, ts: 0 });
   this.whisperImage = typeof image === 'string' ? image : '';
   this.renderBubble();
+  this.syncInputBusy();
   // 气泡 10s 定时消失（与动画解耦，与余额同一语义；重复触发先清旧定时器）
   if (this.whisperTimer !== null) window.clearTimeout(this.whisperTimer);
   this.whisperTimer = window.setTimeout(() => {
     this.whisperOn = false;
     this.renderBubble();
+    this.syncInputBusy();
   }, BUBBLE_DURATION_MS);
   this.playOnce(name);
 };

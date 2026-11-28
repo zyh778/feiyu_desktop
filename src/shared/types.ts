@@ -157,6 +157,8 @@ export interface PhysicsParams {
   throwPower: number;
   /** 多宠物互相碰撞开关：true = 飞行中被甩出的宠物撞到其它宠物时按动量守恒弹开；false = 关闭（默认，互相穿过） */
   petCollision: boolean;
+  /** 拖拽跟手方式：true（默认）= 弹簧追踪指针，手感柔和；false = 每帧直接贴住指针。缺键按 true。 */
+  dragSpring?: boolean;
 }
 
 /** config.jsonc 全集——运行时直接使用（ANIM 即本类型） */

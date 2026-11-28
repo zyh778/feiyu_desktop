@@ -258,7 +258,7 @@ function weightsValid(w: unknown): boolean {
 }
 
 /** physics 段校验：gravity ≥ 0（0 = 无重力，合法）、restitution ∈ [0,1]、groundFriction ≥ 0（均为有限数字）、
- *  ceilingBounce 为布尔、throwPower > 0（有限数字）、petCollision 为布尔 */
+ *  ceilingBounce / petCollision 为布尔、throwPower > 0（有限数字），dragSpring 缺失时按默认开启。 */
 function physicsValid(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false;
   const p = value as Record<string, unknown>;
@@ -277,7 +277,8 @@ function physicsValid(value: unknown): boolean {
     typeof p.ceilingBounce === 'boolean' &&
     Number.isFinite(tp) &&
     tp > 0 &&
-    typeof p.petCollision === 'boolean'
+    typeof p.petCollision === 'boolean' &&
+    (p.dragSpring === undefined || typeof p.dragSpring === 'boolean')
   );
 }
 

@@ -1,6 +1,7 @@
 /** 上游小功能的兼容验证：旧配置、异常输入、尺寸与睡眠状态变化。 */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { actionPercent, parseWeights, withWeight } from '../src/shared/weights.ts';
 import { resolvePetSizePx } from '../src/shared/pet-size.ts';
 import { SleepStore } from '../src/host/sleep.ts';
@@ -52,4 +53,20 @@ test('睡眠状态按宠物隔离且幂等，唤醒或重新启动后恢复正�
   assert.equal(store.wake('a'), false);
   assert.deepEqual(writes.at(-1), { id: 'a', state: { sleeping: false } });
   assert.equal(new SleepStore(() => {}).sleeping('a'), false);
+});
+
+test('上游拖拽跟手开关默认开启并验证异常值', () => {
+  const config = { pets: [{ ...pet }], physics: { gravity: 1400, restitution: 0.78, groundFriction: 2.5, ceilingBounce: true, throwPower: 1, petCollision: false, dragSpring: false } };
+  assert.equal(saveUserConfig(config).physics.dragSpring, false);
+  assert.equal(saveUserConfig({ ...config, physics: { ...config.physics, dragSpring: 'false' } }), null);
+  assert.equal(saveUserConfig({ ...config, physics: { ...config.physics, dragSpring: undefined } }).physics.dragSpring, undefined);
+});
+
+test('桌面 Helper 具备上游气泡交互和余额窄屏排版钩子', async () => {
+  const sprite = await readFile(new URL('../runtime/electron-helper/sprite.js', import.meta.url), 'utf8');
+  const css = await readFile(new URL('../runtime/electron-helper/index.html', import.meta.url), 'utf8');
+  assert.match(sprite, /dragSpring !== false/);
+  assert.match(sprite, /onBubbleClick/);
+  assert.match(sprite, /pet-bub-tier-line/);
+  assert.match(css, /\.pet-bubble\.is-popping/);
 });

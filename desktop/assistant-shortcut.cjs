@@ -10,7 +10,7 @@ function normalizeAssistantShortcut(value, platform = process.platform) {
     meta: platform === 'darwin' ? 'Command' : 'Super', super: platform === 'darwin' ? 'Command' : 'Super',
     commandorcontrol: platform === 'darwin' ? 'Command' : 'Control', cmdorctrl: platform === 'darwin' ? 'Command' : 'Control' };
   const keys = { space: 'Space', '空格': 'Space', enter: 'Return', return: 'Return', '回车': 'Return', tab: 'Tab', escape: 'Escape', esc: 'Escape',
-    up: 'Up', down: 'Down', left: 'Left', right: 'Right', home: 'Home', end: 'End', pageup: 'PageUp', pagedown: 'PageDown', plus: 'Plus' };
+    up: 'Up', down: 'Down', left: 'Left', right: 'Right', home: 'Home', end: 'End', pageup: 'PageUp', pagedown: 'PageDown', insert: 'Insert', delete: 'Delete', plus: 'Plus', '+': 'Plus' };
   const parts = value.split('+').map(part => part.trim().toLowerCase());
   const rawKey = parts.pop();
   const key = keys[rawKey] || (/^[a-z0-9]$|^f(?:[1-9]|1[0-9]|2[0-4])$/.test(rawKey || '') ? rawKey.toUpperCase() : '');

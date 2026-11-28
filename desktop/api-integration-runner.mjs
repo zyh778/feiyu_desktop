@@ -221,6 +221,8 @@ try {
   // 快捷问答助手：页面、提问调用与空内容拦截
   const assistantPage = await fetch(`http://127.0.0.1:${instance.port}/desktop/assistant`).then(r => r.text());
   results.push({ name: '问答助手页面', ok: assistantPage.includes('回答此问题') && assistantPage.includes('文本翻译') });
+  const shortcutCapture = await fetch(`http://127.0.0.1:${instance.port}/desktop/shortcut-capture.js`);
+  results.push({ name: '快捷键按键录入资源', ok: shortcutCapture.ok && (await shortcutCapture.text()).includes('captureShortcut') });
   // 实际请求打包后的脚本、样式与字体，确认便携包和离线环境可用。
   for (const [file, mime] of [['assistant-markdown.js', 'text/javascript'], ['assistant-markdown.css', 'text/css'], ['markdown-fonts/KaTeX_Main-Regular.woff2', 'font/woff2']]) {
     const response = await fetch(`http://127.0.0.1:${instance.port}/desktop/markdown/${file}`);

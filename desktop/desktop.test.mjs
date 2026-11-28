@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { apiMessages, createApiLlm, normalizeAiSettings, publicAiSettings } from './api-llm.mjs';
 import { autostartDesktopEntry, DEFAULT_APP_SETTINGS, normalizeAppSettings } from './app-settings.mjs';
+import { captureShortcut } from './shortcut-capture.mjs';
 
 /** 启动一次性兼容接口，返回真实本机地址和关闭函数。 */
 async function mockApi(handler) {
@@ -129,8 +130,14 @@ test('设置页提供单屏与跨屏甩抛选项并接入保存', async () => {
   assert.match(html, /confineToScreen:element\('throw-scope'\)\.value==='single'/);
   assert.match(html, /element\('throw-scope'\)\.value=config\.confineToScreen===true\?'single':'cross'/);
   assert.match(html, /id="autostart"/);
+  assert.match(html, /id="drag-spring"/);
+  assert.match(html, /dragSpring:draftDragSpring/);
   assert.doesNotMatch(html, /id="event-rotation"/);
   assert.doesNotMatch(html, /id="save-app"/);
+});
+
+test('设置页快捷键控件使用键盘录入模块', () => {
+  assert.deepEqual(captureShortcut({ key: 'q', ctrlKey: true, altKey: true, shiftKey: false, metaKey: false, repeat: false }), { state: 'captured', shortcut: 'Control+Alt+Q' });
 });
 
 test('启动设置校验并保留默认值', () => {

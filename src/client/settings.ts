@@ -285,6 +285,8 @@ export const zh = {
   physicsCeilingBounceHint: '关掉后抛掷可飞出屏幕顶部（重力仍会把它拉回来）',
   physicsPetCollision: '宠物互撞 petCollision',
   physicsPetCollisionHint: '飞行中的宠物撞到别的宠物按动量守恒弹开（质量 ∝ 尺寸²）',
+  physicsDragSpring: '弹簧跟手 dragSpring',
+  physicsDragSpringHint: '开启时拖拽有柔和延迟；关闭后人物直接贴住指针，不影响甩出力度',
   invalidPhysics: '请检查物理参数：重力 / 地面摩擦 ≥ 0，弹性 0~1，总力度 > 0。',
   modelTitle: 'AI 模型与对话上下文',
   modelHint:
@@ -444,6 +446,8 @@ export const en = {
     'Turn this off to let a throw fly out through the top of the screen (gravity still pulls it back)',
   physicsPetCollision: 'Pet collisions',
   physicsPetCollisionHint: 'A flying pet bounces off the others with momentum conservation (mass ∝ size²)',
+  physicsDragSpring: 'Spring drag follow',
+  physicsDragSpringHint: 'On gives a soft trailing feel. Off keeps the pet directly under the pointer without changing throw power.',
   invalidPhysics: 'Check the physics values: gravity / ground friction ≥ 0, bounciness 0–1, throw power > 0.',
   modelTitle: 'AI models & chat context',
   modelHint:
@@ -1116,7 +1120,8 @@ export function makePetConfigSection(rt: {
         !Number.isFinite(physics.groundFriction) ||
         physics.groundFriction < 0 ||
         !Number.isFinite(physics.throwPower) ||
-        physics.throwPower <= 0
+        physics.throwPower <= 0 ||
+        (physics.dragSpring !== undefined && typeof physics.dragSpring !== 'boolean')
       ) {
         setMsg({ kind: 'err', text: t('invalidPhysics') });
         return false;
@@ -1572,7 +1577,7 @@ export function makePetConfigSection(rt: {
               ],
             }),
             h('div', {
-              className: 'dsh-pet-cfg__grid2',
+              className: 'dsh-pet-cfg__grid3',
               children: [
                 toggleCell('physicsCeilingBounce', physics.ceilingBounce, busy, (v) =>
                   setPhysics((p) => ({ ...p, ceilingBounce: v })),
@@ -1583,6 +1588,12 @@ export function makePetConfigSection(rt: {
                   busy,
                   (v) => setPhysics((p) => ({ ...p, petCollision: v })),
                   true,
+                ),
+                toggleCell(
+                  'physicsDragSpring',
+                  physics.dragSpring !== false,
+                  busy,
+                  (v) => setPhysics((p) => ({ ...p, dragSpring: v })),
                 ),
               ],
             }),

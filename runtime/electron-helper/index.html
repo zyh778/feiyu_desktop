@@ -102,6 +102,22 @@
       .pet-bubble.is-on {
         opacity: 1;
       }
+      .pet-bubble.is-clickable {
+        pointer-events: auto;
+        cursor: pointer;
+      }
+      /* 说话气泡点击后鼓起、缩小并模糊散去，动画结束再清理正文。 */
+      .pet-bubble.is-popping {
+        pointer-events: none;
+        animation: whisperPop 0.42s cubic-bezier(0.2, 0.72, 0.3, 1) forwards;
+      }
+      @keyframes whisperPop {
+        0% { transform: translateX(-50%) scale(1); opacity: 1; filter: blur(0); }
+        16% { transform: translateX(-50%) scale(1.07); opacity: 1; filter: blur(0); }
+        34% { transform: translateX(-50%) scale(1.16); opacity: .92; filter: blur(.3px); }
+        62% { transform: translateX(-50%) scale(.9); opacity: .42; filter: blur(2px); }
+        100% { transform: translateX(-50%) scale(.55); opacity: 0; filter: blur(7px); }
+      }
       /* 碎碎念变体：与浏览器 overlay 一致 —— 字号缩到余额气泡的 0.75、取消 nowrap 允许换行、
          宽度随文字数量自适应（短句窄框、长句封顶绕行），高度随行数自然增长 */
       .pet-bubble.is-whisper {
@@ -115,6 +131,12 @@
         display: flex;
         justify-content: space-between;
         gap: calc(var(--pet-size, 462px) * 0.03);
+      }
+      .pet-bub-tier-line {
+        justify-content: flex-start;
+      }
+      .pet-bubble.is-tier {
+        max-width: min(calc(var(--pet-size, 462px) * 1.05), calc(var(--pet-size, 462px) * 2 - var(--pet-size, 462px) * 0.03));
       }
       .pet-bub-sub {
         font-size: calc(var(--pet-size, 462px) * 0.035);

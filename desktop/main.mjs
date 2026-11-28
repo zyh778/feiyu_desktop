@@ -270,6 +270,10 @@ async function main() {
         // 浏览器与模型适配器共用同一个事件解析器。
         res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' });
         res.end(await readFile(path.join(ROOT, 'desktop/event-stream.cjs')));
+      } else if (url.pathname === '/desktop/shortcut-capture.js' && req.method === 'GET') {
+        // 设置页用同一份按键映射逻辑，避免浏览器显示与 Electron 规范不一致。
+        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' });
+        res.end(await readFile(path.join(ROOT, 'desktop/shortcut-capture.mjs')));
       } else if (url.pathname.startsWith('/desktop/markdown/') && req.method === 'GET') {
         // 只提供已打包的渲染器、样式和 KaTeX 字体，禁止任意路径读取。
         const file = url.pathname.slice('/desktop/markdown/'.length);

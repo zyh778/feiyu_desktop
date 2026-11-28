@@ -80,6 +80,8 @@ class PetSprite {
     // showWhisper 送进来，本精灵不再自己轮询（改造前的 whisperLoopTimer / broadcastLoopTimer 已删）
     this.whisperOn = false;
     this.whisperTimer = null;
+    this.whisperPopTimer = null;
+    this.bubbleSlot = 'none';
     this.whisperView = null;
     this.whisperText = '';
     // 配图名称（配置 memes 的键；whisperImageEnabled 开启时由 host 随机抽定，随文本一起来）
@@ -146,6 +148,7 @@ class PetSprite {
     // 事件（与浏览器同一套：pointerdown/move、click、window pointerup/cancel）
     const ac = new AbortController();
     this.ac = ac;
+    this.bubble.addEventListener('click', (event) => this.onBubbleClick(event), { signal: ac.signal });
     // 级联菜单新增面板、聊天输入增长都可能在鼠标停住时发生，不能只等下一次 mousemove。
     this.inputRegionResize = new ResizeObserver(() => this.syncInputRegions());
     this.inputRegionElements = new Set();
@@ -226,6 +229,7 @@ class PetSprite {
     this.inputRegionElements.clear();
     if (this.bubbleTimer !== null) window.clearTimeout(this.bubbleTimer);
     if (this.whisperTimer !== null) window.clearTimeout(this.whisperTimer);
+    if (this.whisperPopTimer !== null) window.clearTimeout(this.whisperPopTimer);
     if (this.workTimer !== null) window.clearTimeout(this.workTimer);
     if (this.chatClose) {
       this.chatClose();
@@ -643,6 +647,8 @@ class PetSprite {
   startDragFollow() {
     if (this.dragFollow !== null) return;
     const token = ++this.dragFollowToken;
+    // 缺少新字段的旧配置继续使用弹簧，只有显式 false 才切换为刚性跟随。
+    const springFollow = this.physics.dragSpring !== false;
     let last = performance.now();
     const step = () => {
       if (this.dragFollowToken !== token) return;
@@ -657,10 +663,18 @@ class PetSprite {
       const vel = this.dragVel;
       let x = this.pos.x;
       let y = this.pos.y;
-      vel.vx = S.springStep(vel.vx, x, target.x, dt, this.physics.throwPower);
-      vel.vy = S.springStep(vel.vy, y, target.y, dt, this.physics.throwPower);
-      x += vel.vx * dt;
-      y += vel.vy * dt;
+      if (springFollow) {
+        vel.vx = S.springStep(vel.vx, x, target.x, dt, this.physics.throwPower);
+        vel.vy = S.springStep(vel.vy, y, target.y, dt, this.physics.throwPower);
+        x += vel.vx * dt;
+        y += vel.vy * dt;
+      } else {
+        // 刚性模式不改变抛掷初速，只让拖拽期间的位置立即贴合目标。
+        x = target.x;
+        y = target.y;
+        vel.vx = 0;
+        vel.vy = 0;
+      }
       this.sendBounds(x, y); // 移动的是窗口（this.pos 实时更新）；sprite 在本窗口内不动
       this.dragFollow = requestAnimationFrame(step);
     };
@@ -1003,7 +1017,7 @@ class PetSprite {
    * 位移分不清"拖拽跟手"和"漫游/抛掷"）。同时上报控件矩形：菜单/聊天框外的透明区域继续穿透。
    */
   inputBusy() {
-    return this.dragState.active || this.menuOpen || this.chatOpen;
+    return this.dragState.active || this.menuOpen || this.chatOpen || this.whisperClickable();
   }
 
   /**
@@ -1023,7 +1037,7 @@ class PetSprite {
   syncInputRegions() {
     if (!window.petBridge || !window.petBridge.setInputRegions) return;
     const rects = [];
-    const controls = [...document.querySelectorAll('.dsh-pet-menu-column, .dsh-pet-chat')];
+    const controls = [...document.querySelectorAll('.dsh-pet-menu-column, .dsh-pet-chat, .pet-bubble.is-clickable')];
     for (const el of this.inputRegionElements) {
       if (!controls.includes(el)) {
         this.inputRegionResize.unobserve(el);
@@ -1425,6 +1439,29 @@ class PetSprite {
     });
   }
 
+  /** 说话气泡存在内容时允许点击，动画期间忽略重复操作。 */
+  whisperClickable() {
+    return this.bubbleSlot === 'whisper' && !!this.whisperView;
+  }
+
+  /** 点击气泡后播放短暂收缩动画，结束后清除说话内容。 */
+  onBubbleClick(event) {
+    if (!this.whisperClickable()) return;
+    event.stopPropagation();
+    event.preventDefault();
+    if (this.whisperPopTimer !== null) return;
+    this.bubble.classList.add('is-popping');
+    this.whisperPopTimer = window.setTimeout(() => {
+      this.whisperPopTimer = null;
+      this.bubble.classList.remove('is-popping');
+      this.whisperOn = false;
+      this.whisperView = null;
+      this.whisperImage = '';
+      this.renderBubble();
+      this.syncInputBusy();
+    }, WHISPER_POP_MS);
+  }
+
   renderBubble() {
     // 气泡单槽：同一时刻只显示一个（优先级：终态任务 > 碎碎念/对话 > 余额 > 非终态任务）。
     // 为什么终态任务不让位：完成/失败气泡只活 10s，被事件顶掉就彻底看不到了；非终态任务气泡
@@ -1439,6 +1476,7 @@ class PetSprite {
     const workTerminal = this.workState === 'success' || this.workState === 'error';
     const slot =
       workTerminal && workOn ? 'work' : whisperOn ? 'whisper' : balanceOn ? 'balance' : workOn ? 'work' : 'none';
+    this.bubbleSlot = slot;
     const whisperImg = slot === 'whisper' ? S.createMemeImage(this.whisperImage, BASE, this.assetRoot) : null;
     this.bubble.classList.toggle(
       'is-whisper',
@@ -1446,10 +1484,13 @@ class PetSprite {
       slot === 'whisper' || slot === 'work' || (slot === 'balance' && this.balanceWrap),
     );
     this.bubble.classList.toggle(S.MEME_BUBBLE_CLASS, !!whisperImg);
+    this.bubble.classList.toggle('is-clickable', slot === 'whisper' && this.whisperClickable());
+    this.bubble.classList.remove('is-tier');
     if (slot === 'none') {
       // 三者都没有可显示的内容：隐藏（不占位，也就不会挡住任何一层）
-      this.bubble.classList.remove('is-on');
+      this.bubble.classList.remove('is-on', 'is-popping');
       window.__dshPetDebug.lastBubbleTitle = '';
+      this.syncInputBusy();
       return;
     }
     this.bubble.innerHTML = '';
@@ -1469,9 +1510,10 @@ class PetSprite {
       const rows = this.balanceView;
       const hasTier = rows.some((r) => r.role === 'tier');
       if (hasTier) {
-        // deepseek 余额单行：余额（峰/谷）¥x — 档位字着色
+        // 档位行是连成一句的片段，左对齐并放宽气泡，避免窄窗口把句子拆成空洞两端。
+        this.bubble.classList.add('is-tier');
         const line = document.createElement('div');
-        line.className = 'pet-bub-row';
+        line.className = 'pet-bub-row pet-bub-tier-line';
         for (const r of rows) {
           const span = document.createElement('span');
           if (r.role === 'tier') span.className = 'pet-bub-tier pet-bub-tier-' + r.tier;
@@ -1492,5 +1534,6 @@ class PetSprite {
     }
     this.bubble.classList.add('is-on');
     window.__dshPetDebug.lastBubbleTitle = this.bubble.textContent.slice(0, 60);
+    this.syncInputBusy();
   }
 }
