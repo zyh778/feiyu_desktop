@@ -235,6 +235,11 @@ export function mountContextMenu(opts: {
           showPanel(childPanel, item);
         });
       } else {
+        // 上游菜单修复：移入同级叶子项时收起之前展开的子菜单链。
+        item.addEventListener('mouseenter', () => {
+          const previous = openChild.get(panel);
+          if (previous) { hideChain(previous);openChild.delete(panel); }
+        });
         const label = document.createElement('span');
         label.textContent = node.label;
         item.appendChild(label);

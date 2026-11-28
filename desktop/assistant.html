@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>大肥鱼 · 快捷问答</title>
+<link rel="stylesheet" href="/desktop/markdown/assistant-markdown.css">
 <style>
 :root{
   color-scheme:light;--bg:#fafbfd;--surface:#fff;--text:#243246;--muted:#718097;
@@ -81,6 +82,8 @@ body[data-pinned=true] .status-dot{background:var(--accent)}
 .reply{line-height:1.8;overflow-wrap:anywhere;user-select:text}
 .reply.is-loading{color:var(--muted)}
 .reply.is-error{color:var(--danger)}
+.reply-status{font-size:11px;color:var(--muted);margin-top:6px}
+.reply-status.is-error{color:var(--danger)}
 .reply p{margin:0 0 10px}
 .reply h1,.reply h2,.reply h3,.reply h4,.reply h5,.reply h6{font-size:1.12em;line-height:1.5;margin:12px 0 8px}
 .reply>:first-child{margin-top:0}
@@ -89,6 +92,29 @@ body[data-pinned=true] .status-dot{background:var(--accent)}
 .reply code{background:var(--code);padding:2px 5px;border-radius:4px;font: .92em/1.6 ui-monospace,SFMono-Regular,Consolas,monospace}
 .reply pre{overflow:auto;padding:12px;background:var(--code);border-radius:8px;white-space:pre;margin:0 0 12px}
 .reply pre code{padding:0;background:transparent}
+/* 代码与公式在各自容器中滚动，保持用户设置的窗口高度和正文宽度。 */
+.code-block{min-width:0;margin:0 0 12px;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--code)}
+.code-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 9px;border-bottom:1px solid var(--border);color:var(--muted);font-size:11px}
+.code-toolbar span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.code-copy,.message-meta .answer-copy{min-height:28px;padding:3px 8px;font-size:11px}
+.code-copy{flex:none;background:var(--surface);color:var(--text);border:1px solid var(--border)}
+.reply .code-block pre{margin:0;border-radius:0;font-size:13px}
+.reply .hljs-comment,.reply .hljs-quote{color:var(--muted)}
+.reply .hljs-keyword,.reply .hljs-selector-tag,.reply .hljs-literal{color:#965019}
+.reply .hljs-string,.reply .hljs-regexp,.reply .hljs-addition{color:#217344}
+.reply .hljs-title,.reply .hljs-type,.reply .hljs-attr,.reply .hljs-built_in{color:var(--accent)}
+.reply .hljs-number,.reply .hljs-symbol,.reply .hljs-bullet{color:#a53a50}
+.reply table{display:block;max-width:100%;overflow-x:auto;border-collapse:collapse;margin:0 0 12px;font-size:13px}
+.reply th,.reply td{border:1px solid var(--border);padding:6px 10px;min-width:70px}
+.reply th{background:var(--hover);text-align:left}
+.reply a{color:var(--accent);text-underline-offset:3px}
+.reply .katex-display{max-width:100%;overflow-x:auto;overflow-y:hidden;padding:6px 0;margin:10px 0}
+.reply .katex-block{max-width:100%;min-width:0}
+@media(prefers-color-scheme:dark){
+  .reply .hljs-keyword,.reply .hljs-selector-tag,.reply .hljs-literal{color:#efb583}
+  .reply .hljs-string,.reply .hljs-regexp,.reply .hljs-addition{color:#a1d6a7}
+  .reply .hljs-number,.reply .hljs-symbol,.reply .hljs-bullet{color:#f5afbd}
+}
 .reply blockquote{margin:0 0 10px;padding:4px 12px;border-left:3px solid var(--accent);color:var(--muted)}
 .reply hr{border:0;border-top:1px solid var(--border);margin:12px 0}
 .resize-handle{-webkit-app-region:no-drag;position:absolute;z-index:5;touch-action:none}
@@ -127,7 +153,7 @@ body[data-pinned=true] .status-dot{background:var(--accent)}
     <div id="model-options" aria-label="可选模型"></div>
     <div class="model-panel-foot"><span id="model-status" role="status">正在获取模型…</span><button id="model-use" disabled>使用输入的 ID</button></div>
   </section>
-  <section id="conversation" hidden aria-label="问答记录"><div id="message-list" aria-live="polite"></div></section>
+  <section id="conversation" hidden aria-label="问答记录"><div id="message-list"></div></section>
   <main id="home" class="composer">
     <textarea id="ask-input" rows="3" spellcheck="false" maxlength="8000" aria-label="输入问题或需要处理的文本" placeholder="有什么想问的？"></textarea>
     <div class="input-tools">
@@ -145,6 +171,8 @@ body[data-pinned=true] .status-dot{background:var(--accent)}
   <div class="resize-handle" data-resize="nw"></div><div class="resize-handle" data-resize="ne"></div>
   <div class="resize-handle" data-resize="sw"></div><div class="resize-handle" data-resize="se" id="grip" title="拖动调整大小"></div>
 </div>
+<script src="/desktop/event-stream.js"></script>
+<script src="/desktop/markdown/assistant-markdown.js"></script>
 <script>
 const MODE_LABELS = { ask: '回答此问题', translate: '文本翻译', summary: '内容总结', explain: '解释说明' };
 /** 页面元素统一按 ID 获取，窗口操作仅通过受限 preload。 */
@@ -158,6 +186,8 @@ let pinned = false;
 let currentRequest = null;
 let turns = [];
 let fitFrame = null;
+let replyTimer = null;
+let followOutput = true;
 let aiBaseUrl = '';
 let availableModels = [];
 let modelsFor = '';
@@ -166,46 +196,9 @@ let modelsRequest = null;
 let switchingModel = false;
 let aiRefreshSequence = 0;
 
-/** 先转义所有模型文本，不接受原始 HTML 或可执行链接。 */
-const escapeHtml = text => text.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
-/** 行内代码单独处理，避免代码里的星号再次被当成强调语法。 */
-function inlineMd(text) {
-  return text.split(/(`[^`]+`)/g).map(part => part.startsWith('`') && part.endsWith('`')
-    ? '<code>' + escapeHtml(part.slice(1, -1)) + '</code>'
-    : escapeHtml(part).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/(^|\s)\*([^*]+)\*/g, '$1<em>$2</em>')).join('');
-}
-/** 支持常用标题、列表、引用和代码块；所有内容都经过 HTML 转义。 */
-function renderMarkdown(markdown) {
-  const html = [];
-  let list = '';
-  let fence = '';
-  const closeList = () => { if (list) { html.push('</' + list + '>'); list = ''; } };
-  for (const line of String(markdown).replace(/\r/g, '').split('\n')) {
-    const marker = line.match(/^\s*(`{3,}|~{3,})/);
-    if (fence) {
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length) { html.push('</code></pre>'); fence = ''; }
-      else html.push(escapeHtml(line) + '\n');
-      continue;
-    }
-    if (marker) { closeList(); fence = marker[1]; html.push('<pre><code>'); continue; }
-    const bullet = line.match(/^\s*(?:([-*+])|(\d+)[.)])\s+(.*)$/);
-    if (bullet) {
-      const type = bullet[2] ? 'ol' : 'ul';
-      if (list !== type) { closeList(); list = type; html.push(type === 'ol' ? '<ol start="' + Number(bullet[2]) + '">' : '<ul>'); }
-      html.push('<li>' + inlineMd(bullet[3]) + '</li>');
-      continue;
-    }
-    closeList();
-    const heading = line.match(/^(#{1,6})\s+(.+)$/);
-    if (heading) html.push('<h' + heading[1].length + '>' + inlineMd(heading[2]) + '</h' + heading[1].length + '>');
-    else if (/^>\s?/.test(line)) html.push('<blockquote>' + inlineMd(line.replace(/^>\s?/, '')) + '</blockquote>');
-    else if (/^\s*(---+|\*\*\*+)\s*$/.test(line)) html.push('<hr>');
-    else if (line.trim()) html.push('<p>' + inlineMd(line) + '</p>');
-  }
-  if (fence) html.push('</code></pre>');
-  closeList();
-  return html.join('');
-}
+/** 本地 Markdown 模块统一处理公式、代码和复制，不在流式正文中执行模型 HTML。 */
+const renderMarkdown = AssistantMarkdown.renderMarkdown;
+AssistantMarkdown.bindCodeCopy(element('message-list'));
 
 /** 本机请求失败时显示真实原因，不把错误当作模型回复。 */
 async function request(url, options = {}) {
@@ -315,16 +308,41 @@ function updateComposer() {
   if (turns.length) { input.style.height = '0px';input.style.height = Math.min(120, Math.max(48, input.scrollHeight)) + 'px'; }
   else input.style.height = '';
 }
-/** 按自然内容高度适配窗口；超出工作区的部分由记录区滚动，不改用户设置的宽度。 */
+/** 保持默认或用户手动设置的窗口高度；超出部分由记录区滚动。 */
 function fitToMessages() {
   if (fitFrame !== null) cancelAnimationFrame(fitFrame);
+  // 重排产生的 scroll 事件可能先于下一帧到达，提前保留用户原本的跟随状态。
+  const scrollToBottom = followOutput;
   fitFrame = requestAnimationFrame(() => {
     fitFrame = null;
-    const content = element('message-list').getBoundingClientRect().height;
-    const overhead = innerHeight - conversation.getBoundingClientRect().height;
-    bridge?.fitHeight(turns.length ? Math.ceil(content + overhead + 2) : 280);
-    conversation.scrollTop = conversation.scrollHeight;
+    // 窗口高度保持默认值或用户手动调整的值；长回答只在记录区滚动。
+    if (scrollToBottom) conversation.scrollTop = conversation.scrollHeight;
   });
+}
+/** 只更新当前回答；流式渲染不重建旧消息、输入框或复制按钮。 */
+function updateReply(turn) {
+  const reply = turn.replyNode;
+  reply.className = 'reply';
+  reply.setAttribute('aria-busy', String(turn.status === 'pending'));
+  if (turn.answer) reply.innerHTML = renderMarkdown(turn.answer);
+  else {
+    reply.classList.add(turn.status === 'error' ? 'is-error' : 'is-loading');
+    reply.textContent = turn.status === 'pending' ? '正在思考…' : turn.error;
+  }
+  turn.copyNode.hidden = !turn.answer;
+  // 状态独立播报，读屏软件不会随着每个增量反复朗读整段回答。
+  const status = turn.status === 'pending' && turn.answer ? '正在生成…' : turn.answer && turn.status !== 'done' ? turn.error : '';
+  if (turn.statusNode.textContent !== status) turn.statusNode.textContent = status;
+  turn.statusNode.classList.toggle('is-error', turn.status === 'error');
+}
+/** 每 50 毫秒合并一次增量，避免高频 Markdown 解析和窗口尺寸调整。 */
+function scheduleReply(turn) {
+  if (replyTimer !== null) return;
+  replyTimer = setTimeout(() => {
+    replyTimer = null;
+    if (turn.status !== 'pending' || !turn.replyNode.isConnected) return;
+    updateReply(turn);fitToMessages();
+  }, 50);
 }
 /** 每条回复单独复制；模型输出只通过安全 Markdown 渲染。 */
 function renderConversation() {
@@ -335,20 +353,13 @@ function renderConversation() {
     const meta = document.createElement('div');meta.className = 'message-meta';
     const label = document.createElement('span');label.textContent = turn.model + ' · ' + MODE_LABELS[turn.mode];meta.append(label);
     const reply = document.createElement('div');reply.className = 'reply';
-    if (turn.status === 'done') {
-      reply.innerHTML = renderMarkdown(turn.answer);
-      const copy = document.createElement('button');copy.textContent = '复制';copy.setAttribute('aria-label', '复制这条回答');
-      copy.onclick = async () => {
-        try { await navigator.clipboard.writeText(turn.answer);copy.textContent = '已复制'; }
-        catch { copy.textContent = '复制失败'; }
-        setTimeout(() => { copy.textContent = '复制'; }, 1600);
-      };
-      meta.append(copy);
-    } else {
-      reply.classList.add(turn.status === 'error' ? 'is-error' : 'is-loading');
-      reply.textContent = turn.status === 'pending' ? '正在思考…' : turn.error;
-    }
-    answer.append(meta, reply);nodes.push(question, answer);
+    const copy = document.createElement('button');copy.className = 'answer-copy';copy.textContent = '复制回答';copy.setAttribute('aria-label', '复制这条回答');
+    // 整条回答复制原始 Markdown；代码块的独立复制由记录容器统一处理。
+    copy.onclick = () => void AssistantMarkdown.copyText(copy, turn.answer);
+    const status = document.createElement('div');status.className = 'reply-status';status.setAttribute('role', 'status');
+    turn.replyNode = reply;turn.copyNode = copy;turn.statusNode = status;
+    updateReply(turn);meta.append(copy);
+    answer.append(meta, reply, status);nodes.push(question, answer);
   }
   element('message-list').replaceChildren(...nodes);
   conversation.hidden = !turns.length;element('clear-chat').hidden = !turns.length;
@@ -367,6 +378,7 @@ function conversationHistory(text, mode) {
 }
 /** 停止仅取消正在生成的一轮，已经完成的上下文和输入草稿不会丢失。 */
 function stopGeneration() {
+  clearTimeout(replyTimer);replyTimer = null;
   currentRequest?.abort();
   currentRequest = null;
   busy = false;
@@ -384,19 +396,47 @@ async function submit() {
   busy = true;
   closeModelPanel();
   const turn = { question: text, model: model || 'AI', mode, status: 'pending', answer: '' };
+  followOutput = true;
   turns.push(turn);input.value = '';renderConversation();focusInput();
   try {
-    const result = await request('/desktop/assistant/ask', { method: 'POST', body: JSON.stringify({ text, mode, history }), signal: controller.signal });
-    if (currentRequest !== controller) return;
-    turn.answer = String(result.reply || '');turn.status = 'done';
+    const response = await fetch('/desktop/assistant/ask', { method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+      body: JSON.stringify({ text, mode, history, stream: true }), signal: controller.signal });
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error.error || '请求失败');
+    }
+    if (response.headers.get('content-type')?.includes('text/event-stream')) {
+      let completed = false;
+      for await (const event of AssistantStream.readEvents(response.body, { signal: controller.signal })) {
+        if (currentRequest !== controller) return;
+        const data = JSON.parse(event.data);
+        if (event.event === 'error') throw new Error(data.error || '生成失败');
+        if (event.event === 'done') { completed = true;break; }
+        if (event.event === 'delta' && typeof data.text === 'string') { turn.answer += data.text;scheduleReply(turn); }
+      }
+      if (!completed) throw new Error('回答传输中断，可以重新提问。');
+    } else {
+      // 兼容旧版本后台及只返回完整 JSON 的接口。
+      const result = await response.json();
+      if (currentRequest !== controller) return;
+      turn.answer = String(result.reply || '');
+    }
+    if (!turn.answer.trim()) throw new Error('模型没有返回内容，请重试');
+    turn.status = 'done';
   } catch (error) {
     if (currentRequest !== controller) return;
     turn.status = 'error';turn.error = error.message;
   } finally {
-    if (currentRequest === controller) { busy = false;currentRequest = null;renderConversation(); }
+    if (currentRequest === controller) {
+      clearTimeout(replyTimer);replyTimer = null;
+      busy = false;currentRequest = null;renderConversation();
+    }
   }
 }
 
+// 只在用户留在底部时跟随输出，向上阅读历史不会被增量拉回底部。
+conversation.addEventListener('scroll', () => { followOutput = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 40; });
 input.addEventListener('input', () => { updateComposer();if (turns.length) fitToMessages(); });
 /** 中文候选词确认与 Shift+Enter 都不能触发发送。 */
 input.addEventListener('keydown', event => {

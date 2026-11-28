@@ -34,7 +34,7 @@ export interface StateLeaf {
 export type SectionName = 'balance' | 'workStatus' | 'notify';
 
 /** 每宠物段（say = 要说的话；anim = 要播的动画名） */
-export type PetLeafName = 'say' | 'anim';
+export type PetLeafName = 'say' | 'anim' | 'sleep';
 
 /** S 的完整形态（GET /state 的响应体） */
 export interface PollState {
@@ -78,7 +78,7 @@ export class PollStateStore {
   writePet(petId: string, leaf: PetLeafName, data: unknown): void {
     let entry = this.pets.get(petId);
     if (!entry) {
-      entry = { say: emptyLeaf(), anim: emptyLeaf() };
+      entry = { say: emptyLeaf(), anim: emptyLeaf(), sleep: emptyLeaf() };
       this.pets.set(petId, entry);
     }
     entry[leaf] = { counter: this.next(), data };

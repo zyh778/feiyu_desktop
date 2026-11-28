@@ -1,0 +1,7 @@
+node_modules/
+lib/
+dist/
+.cache/
+.serena/
+runtime/electron/
+runtime/electron-helper/shared-core.js

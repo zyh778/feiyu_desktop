@@ -6,7 +6,6 @@ contextBridge.exposeInMainWorld('assistantBridge', {
   setPinned: pinned => ipcRenderer.invoke('assistant:set-pinned', pinned === true),
   /** 主进程验证坐标与方向，并夹取最小尺寸和工作区。 */
   resize: input => ipcRenderer.send('assistant:resize', input),
-  fitHeight: height => ipcRenderer.send('assistant:fit-height', height),
   close: () => ipcRenderer.send('assistant:close'),
   /** 失焦隐藏后唤起，输入框重新获得键盘焦点。 */
   onShown: callback => ipcRenderer.on('assistant:shown', () => callback()),

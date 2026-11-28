@@ -3,10 +3,11 @@ const { app, BrowserWindow, shell, nativeTheme } = require('electron');
 const path = require('node:path');
 const { setX11SkipTaskbar } = require('../runtime/electron-helper/x11-taskbar.js');
 const icon = path.join(__dirname, '../assets/logo.png');
-// Linux 用 desktopName 生成 WM_CLASS，并与 dafeiyu.desktop 归为同一个应用。
+// 按平台设置应用身份，Windows 不提供 Linux 专用的 setDesktopName。
 app.setName('大肥鱼');
-app.setDesktopName('dafeiyu');
-app.setPath('userData', path.join(app.getPath('appData'), 'dafeiyu-settings'));
+if (process.platform === 'linux') app.setDesktopName('dafeiyu');
+if (process.platform === 'win32') app.setAppUserModelId('dafeiyu.desktop');
+app.setPath('userData', path.join(process.env.DAFEIYU_DATA_DIR || app.getPath('appData'), 'dafeiyu-settings'));
 let allowClose = false;
 app.on('before-quit', () => { allowClose = true; });
 /** 只加载宿主传入的本机设置页面，外部说明链接交给默认浏览器。 */

@@ -15,32 +15,9 @@ class PetSprite {
     // pet.size 即 CSS 像素基准，**不再手工乘 CONFIG.scale**——固定 px UI（菜单/积分/聊天）
     // 随同一缩放自动恢复 DIP 观感；跨进程交换（bounds/几何/碰撞）由 constants.js 的
     // toScreen/toLocal 收口换算，这里与 shared 组件一样零乘除。
-    this.size = pet.size;
-    this.height = (this.size * 9) / 16;
-    this.halfW = this.size / 2;
-    this.halfH = this.height / 2;
-    this.bottomPad = (this.size * (9 / 16) * (S.CANVAS_H - S.FEET_Y)) / S.CANVAS_H;
-    // 窗口高 = 舞台高 + 脚底垫高（stage 被 translateY(bottomPad) 下移的余量，防底部被窗口裁剪）
-    this.winH = this.height + this.bottomPad;
-    // 窗口内【可交互区域】= 身体命中区（像素，窗口坐标）。浏览器 overlay 只有 .dsh-pet-hit 是
-    // pointer-events:auto（root/stage/气泡全 none）——桌面严格对齐：命中区外含透明像素一律穿透到下层应用。
-    // HIT_BOX 是 640×360 舞台坐标：x 按窗口宽缩放；y 除舞台高外还要加 bottomPad（舞台被下移）。
-    this.hitRect = {
-      x: (S.HIT_BOX.x0 / 640) * this.size,
-      y: this.bottomPad + (S.HIT_BOX.y0 / 360) * this.height,
-      w: ((S.HIT_BOX.x1 - S.HIT_BOX.x0) / 640) * this.size,
-      h: ((S.HIT_BOX.y1 - S.HIT_BOX.y0) / 360) * this.height,
-    };
-    window.__dshPetDebug.hitRect = this.hitRect;
-    // 左右透明边余量（视频盒内宠物身体居中）：让边界按"身体"贴边——宠物能走到屏幕边缘，
-    // 但身体永不越界（漫游/拖拽都不会弄丢宠物）。与浏览器 overlay 的 sideAllow 同一套语义。
-    this.sideAllow = (S.HIT_BOX.x0 / 640) * this.size;
-    window.__dshPetDebug.sideAllow = this.sideAllow;
-    // 窗口四周外扩（= WINDOW_MARGIN_RATIO×宠物尺寸）：sprite 钉在 (margin.l, margin.t)，
-    // 窗口 = sprite + 四边余量——气泡/未来弹窗显示在余量里；余量透明且点击穿透
-    const m = this.size * WINDOW_MARGIN_RATIO;
-    this.margin = { t: m, r: m, b: m, l: m };
-    window.__dshPetDebug.winMargin = this.margin;
+    this.updateSize();
+    this.sleeping = false;
+    this.sleepRequest = false;
     // 宠物包围盒左上角在【工作区】坐标系里的位置（本窗口的位置 = 宠物的位置）
     this.pos = { x: 0, y: 0 };
 
@@ -362,9 +339,27 @@ class PetSprite {
    * 抛掷空间作废，并把宠物从可能变成空洞的位置拉回可见区。
    * 拖拽中不动它（用户正握着，位置由指针决定）；飞行中也不动（下一帧物理自会按新边界夹取）。
    */
+  /** 将主屏占比换算为人物画框，并统一更新命中区、透明余量和脚底垫高。 */
+  updateSize() {
+    this.size = S.resolvePetSizePx(this.pet.size, this.pet.sizePercent, PRIMARY_AREA.width);
+    this.height = this.size * 9 / 16;
+    this.halfW = this.size / 2;this.halfH = this.height / 2;
+    this.bottomPad = this.size * (9 / 16) * (S.CANVAS_H - S.FEET_Y) / S.CANVAS_H;
+    this.winH = this.height + this.bottomPad;
+    this.hitRect = { x: S.HIT_BOX.x0 / 640 * this.size, y: this.bottomPad + S.HIT_BOX.y0 / 360 * this.height,
+      w: (S.HIT_BOX.x1 - S.HIT_BOX.x0) / 640 * this.size, h: (S.HIT_BOX.y1 - S.HIT_BOX.y0) / 360 * this.height };
+    this.sideAllow = S.HIT_BOX.x0 / 640 * this.size;
+    const margin = this.size * WINDOW_MARGIN_RATIO;
+    this.margin = { t: margin, r: margin, b: margin, l: margin };
+    this.el?.style.setProperty('--pet-size', this.size + 'px');
+    if (this.stage) this.stage.style.transform = 'translateY(' + this.bottomPad + 'px)';
+    Object.assign(window.__dshPetDebug, { hitRect: this.hitRect, sideAllow: this.sideAllow, winMargin: this.margin });
+  }
+
   relayout() {
     this.space = null;
     if (this.dragState.active || this.throwRef !== null) return;
+    this.updateSize();
     this.stopMove();
     const cx = this.pos.x + this.halfW;
     const cy = this.pos.y + this.halfH;
@@ -450,6 +445,7 @@ class PetSprite {
   }
 
   playOnce(name) {
+    if (this.sleeping) return; // 回位和其他单次动作不能覆盖休息循环。
     this.anim = name;
     this.once = true;
     this.switchTo(name, true);
@@ -457,6 +453,7 @@ class PetSprite {
 
   // 动画链（与浏览器 pickNext 语义一致，纯逻辑在 shared）
   playIdle() {
+    if (this.sleeping) return; // 睡眠循环不进入随机动作链。
     this.stopMove();
     const { animations, animationWeights } = { animations: this.animations, animationWeights: this.weights };
     const actionCategories = S.categoriesWithAllActions(animations.categories, animations, this.facing);
@@ -489,6 +486,7 @@ class PetSprite {
   }
 
   handleEnded() {
+    if (this.sleeping) { this.switchTo(this.sleepAnimation, false);return; }
     if (this.dragState.active) return;
     const { animations } = { animations: this.animations };
     // 事件动画播完：回 idle（与 drag/clicks 同分支，不进随机链）；气泡由定时器自动消失，与动画解耦
@@ -766,6 +764,7 @@ class PetSprite {
 
   /** 被撞回调（跨窗碰撞 broker 转发）：停当前动作，从落点以新初速抛出去（全复用现有物理） */
   onDeskHit(vx, vy) {
+    if (this.sleeping) return;
     this.stopMove();
     this.stopDragFollow();
     this.stopThrow();
@@ -810,7 +809,7 @@ class PetSprite {
   // ---- 点击 vs 拖拽（与浏览器一致：阈值/抓取偏移/释放回循环待机；移动的是窗口） ----
   onPointerDown(e) {
     // 只认左键：右键进入拖拽判定会与右键菜单打架（右键不拖拽，两端一致）
-    if (e.button !== 0) return;
+    if (e.button !== 0 || this.sleeping) return;
     // 抓取速度日志：stopThrow 之前读，否则飞行速度就没了；静止时记录 0（与浏览器同构）
     const grabState = this.throwState;
     console.log(
@@ -1149,9 +1148,38 @@ class PetSprite {
     if (this.tipOn) this.renderTip();
   }
 
+  /** 宿主确认的睡眠状态：收起气泡、停止位移并循环现有休息动画。 */
+  applySleep(state) {
+    if (!state || typeof state.sleeping !== 'boolean' || state.sleeping === this.sleeping) return;
+    this.sleeping = state.sleeping;
+    if (!this.sleeping) { this.playIdle();return; }
+    this.sleepAnimation = state.animation;
+    this.anim = this.sleepAnimation;this.once = false;
+    this.stopMove();this.stopThrow();this.stopSquash();this.closeMenu();
+    this.chatClose?.();
+    for (const timer of [this.bubbleTimer, this.whisperTimer, this.workTimer]) window.clearTimeout(timer);
+    this.bubbleOn = false;this.whisperOn = false;this.workOn = false;this.workState = null;
+    this.renderBubble();this.setTip(false);
+    this.switchTo(this.sleepAnimation, false);
+  }
+
+  /** 菜单和点击共用同一接口；仅在宿主接受操作后切换画面。 */
+  async requestSleep(sleeping) {
+    if (this.sleepRequest) return;
+    this.sleepRequest = true;
+    try {
+      const response = await fetch(BASE + '/' + (sleeping ? 'sleep' : 'wake') + '?pet=' + encodeURIComponent(this.pet.id), { method: 'POST', signal: AbortSignal.timeout(5000) });
+      const state = await response.json();
+      if (!response.ok || state.ok !== true) throw new Error(state.message || state.reason || '无法切换休息状态');
+      this.applySleep(state);pollStateNow();
+    } catch (error) { console.warn('[大肥鱼] 休息状态更新失败：', error.message); }
+    finally { this.sleepRequest = false; }
+  }
+
   onClick() {
     const d = this.dragState;
     if (d.active || d.dragging || this.justDragged) return;
+    if (this.sleeping) { void this.requestSleep(false);return; }
     // 积分判定已在 onPointerDown（按下即触发）完成：
     // 本次按下已触发过积分 → 只收手停住、**不**再播普通点击动画（粒子+弹窗即反馈，与浏览器同构）
     if (this.pressScoreFired) {
@@ -1204,7 +1232,8 @@ class PetSprite {
     // 桌面专属工具根项（打开网站 / 查看余额 / 碎碎念 / 对话 / 回到初始位置 / 重载配置）+ 共享菜单树（动作→分类→具体动画）
     // 碎碎念/对话项无条件显示：手动触发不受 whisperEnabled 限制（该字段只影响自动周期轮询）
     // 首项文案随宿主形态变（OPEN_TARGET）：宿主是 DSH 桌面应用时点是"唤起桌面应用窗口"，仍叫「打开网站」会误导
-    const tools = [{ label: '桌宠设置', action: 'open-site' }];
+    const tools = [{ label: '桌宠设置', action: 'open-site' },
+      { label: this.sleeping ? '唤醒桌宠' : '让桌宠休息', action: 'toggle-sleep' }];
     if (this.pet.balanceEnabled) tools.push({ label: '查看余额', action: 'show-balance' });
     tools.push(
       { label: '碎碎念', action: 'whisper' },
@@ -1245,6 +1274,9 @@ class PetSprite {
   onMenuAction(leaf) {
     this.closeMenu();
     if (!leaf || typeof leaf !== 'object') return;
+    if (leaf.action === 'toggle-sleep') { void this.requestSleep(!this.sleeping);return; }
+    // 休息时保留设置和快捷问答入口，宠物本身的点播和对话需先唤醒。
+    if (this.sleeping && (leaf.anim || ['show-balance', 'whisper', 'chat'].includes(leaf.action))) return;
     // 独立桌面版退出时通知宿主停止，避免守护逻辑又把桌宠拉起。
     if (leaf.action === 'quit-app') {
       window.petBridge?.openDshSite(ORIGIN + '/?quit=1');

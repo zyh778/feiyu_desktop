@@ -29,12 +29,19 @@
     "dafeiyu": "lib/desktop.js"
   },
   "scripts": {
+    "setup": "node scripts/ensure-electron.mjs --desktop && npm run build",
     "build": "node desktop/build.mjs",
+    "package:win": "npm run build && node scripts/package.mjs win",
+    "package:deb": "npm run build && node scripts/package.mjs deb",
+    "package:all": "npm run build && node scripts/package.mjs all",
     "start": "node lib/desktop.js",
+    "check": "node lib/desktop.js --check",
     "test": "node --experimental-strip-types --test desktop/*.test.mjs",
     "test:interaction": "xvfb-run -a -s '-screen 0 1920x1080x24' dbus-run-session -- node desktop/interaction-runner.mjs",
     "test:theme": "xvfb-run -a -s '-screen 0 1280x1000x24' dbus-run-session -- ./runtime/electron/electron --password-store=basic desktop/theme-regression.cjs",
-    "test:api": "xvfb-run -a -s '-screen 0 1280x1000x24' dbus-run-session -- node desktop/api-integration-runner.mjs",
+    "test:api": "npm run build && node desktop/api-integration-runner.mjs",
+    "test:api:desktop": "xvfb-run -a -s '-screen 0 1280x1000x24' dbus-run-session -- node desktop/api-integration-runner.mjs --gui",
+    "test:windows": "npm run build && node desktop/windows-smoke.mjs",
     "test:assistant": "xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- ./runtime/electron/electron --password-store=basic desktop/assistant-regression.cjs",
     "test:taskbar": "xvfb-run -a -s '-screen 0 1920x1080x24' dbus-run-session -- node desktop/taskbar-regression.mjs"
   },
@@ -48,7 +55,12 @@
     "koffi": "3.3.3"
   },
   "devDependencies": {
-    "esbuild": "0.25.11"
+    "@electron/asar": "^3.2.10",
+    "@mdit/plugin-katex": "1.2.0",
+    "esbuild": "0.25.11",
+    "highlight.js": "11.12.0",
+    "katex": "0.19.1",
+    "markdown-it": "15.0.3"
   },
   "private": true
 }

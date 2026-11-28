@@ -85,6 +85,21 @@ const server = createServer(async (req, res) => {
     return res.end(fs.readFileSync(path.join(__dirname, req.url === '/desktop' ? 'settings.html' : 'assistant.html')));
   }
   if (req.url === '/desktop/icon.png') return res.end(fs.readFileSync(path.join(__dirname, '../assets/logo.png')));
+  if (req.url === '/desktop/event-stream.js') {
+    res.setHeader('content-type', 'text/javascript');
+    return res.end(fs.readFileSync(path.join(__dirname, 'event-stream.cjs')));
+  }
+  if (req.url === '/desktop/pet-weights.js') {
+    res.setHeader('content-type', 'text/javascript');
+    return res.end(fs.readFileSync(path.join(__dirname, '../lib/pet-weights.js')));
+  }
+  if (req.url.startsWith('/desktop/markdown/')) {
+    const file = req.url.slice('/desktop/markdown/'.length);
+    if (!/^(assistant-markdown\.(js|css)|markdown-fonts\/KaTeX_[\w.-]+\.(woff2?|ttf))$/.test(file)) { res.statusCode = 404;return res.end(); }
+    const types = { '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' };
+    res.setHeader('content-type', types[path.extname(file)]);
+    return res.end(fs.readFileSync(path.join(__dirname, '../lib', file)));
+  }
   res.setHeader('content-type', 'application/json');
   if (req.url === '/desktop/open-settings') { settingsOpenRequests++;return res.end('{}'); }
   if (req.url === '/desktop/ai' && req.method === 'GET') return res.end(JSON.stringify(publicAi()));
@@ -263,7 +278,7 @@ async function run() {
       await click('#model-use');
       assert.equal(selectedModel, 'manual-model');modelsUnavailable = false;
     });
-    await check('回答后输入框保留，Markdown 安全渲染，问题不重复', async () => {
+    await check('回答后输入框保留，默认高度不变，Markdown 安全渲染，问题不重复', async () => {
       await show();
       await evaluate(`document.getElementById('clear-chat').click();input.value='唯一问题文本';document.getElementById('mode').value='summary';input.dispatchEvent(new Event('input'));true`);
       await sleep(150);
@@ -282,8 +297,9 @@ async function run() {
       assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth`), true);
       fs.writeFileSync(path.join(scratch, 'answer-small.png'), (await assistant.webContents.capturePage()).toPNG());
     });
-    await check('连续追问携带上轮问答，长回答高度不超过半屏', async () => {
+    await check('连续追问携带上轮问答，长回答保持当前窗口高度', async () => {
       const width = assistant.getSize()[0];
+      const height = assistant.getSize()[1];
       await evaluate(`input.value='继续解释';input.dispatchEvent(new Event('input'));true`);
       await sleep(150);await click('#send');
       await until(() => evaluate(`!busy && turns.length===2`), '追问没有完成');
@@ -293,8 +309,8 @@ async function run() {
       await until(() => evaluate(`!busy && turns.length===3`), '长回答未完成');
       await sleep(250);
       const bounds = assistant.getBounds(), area = screen.getDisplayMatching(bounds).workArea;
-      assert.equal(bounds.width, width, '自动高度改变了窗口宽度');
-      assert.ok(bounds.height > 280 && bounds.height <= Math.floor(area.height / 2), '回答高度没有增长或超过半屏');
+      assert.equal(bounds.width, width, '回答改变了窗口宽度');
+      assert.equal(bounds.height, height, '未手动调整时回答不应改变窗口高度');
       assert.ok(bounds.y >= area.y && bounds.y + bounds.height <= area.y + area.height);
       assert.ok(await evaluate(`conversation.scrollHeight>conversation.clientHeight && input.getBoundingClientRect().bottom<innerHeight`));
       fs.writeFileSync(path.join(scratch, 'conversation.png'), (await assistant.webContents.capturePage()).toPNG());

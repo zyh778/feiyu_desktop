@@ -93,8 +93,10 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 // 任务栏和设置窗口共用 dafeiyu 应用身份，避免出现 electron 与 dafeiyu 两个图标。
 app.setName('大肥鱼');
-app.setPath('userData', path.join(app.getPath('appData'), 'dafeiyu-desktop'));
-app.setDesktopName('dafeiyu');
+app.setPath('userData', path.join(process.env.DAFEIYU_DATA_DIR || app.getPath('appData'), 'dafeiyu-desktop'));
+// Linux 的桌面名称 API 在 Windows 不存在，Windows 改用应用模型 ID。
+if (process.platform === 'linux') app.setDesktopName('dafeiyu');
+if (process.platform === 'win32') app.setAppUserModelId('dafeiyu.desktop');
 
 /** DPI 探测子进程模式：不建窗口，只把主屏 scaleFactor 打到 stdout 就退出（见 probePrimaryScale） */
 const DPI_PROBE = process.env.DSH_PET_DPI_PROBE === '1';
@@ -770,7 +772,7 @@ function createPetWindows() {
       void requestHostShutdown();
     });
     win
-      .loadFile('index.html', {
+      .loadFile(path.join(__dirname, 'index.html'), {
         query: {
           configUrl,
           bridge: BRIDGE ? '1' : '0',
@@ -810,7 +812,7 @@ function createPetWindows() {
 // 协议行统一前缀 BRIDGE_PREFIX，宿主侧按前缀区分协议与日志（console 输出也走 stdout）。
 
 let bridgeSeq = 0;
-/** id -> {resolve, reject}：一个请求对应宿主的一次回调应答 */
+/** id -> {resolve, reject, timer}：回调完成时同时释放请求和超时定时器 */
 const bridgePending = new Map();
 let bridgeCallbackUrl = '';
 
@@ -818,15 +820,16 @@ let bridgeCallbackUrl = '';
 function bridgeRequest(method, url, body) {
   return new Promise((resolve, reject) => {
     const id = ++bridgeSeq;
-    bridgePending.set(id, { resolve, reject });
-    process.stdout.write(BRIDGE_PREFIX + JSON.stringify({ id, method, url, body, cb: bridgeCallbackUrl }) + '\n');
-    // 宿主若长期不应答（进程退出/宿主动作挂起）不无限挂起：45s 兜底（LLM 生成最长 30-60s）
-    setTimeout(() => {
+    // 宿主长期不应答时兜底超时；正常应答时由 bridgeResolve 立即释放定时器。
+    const timer = setTimeout(() => {
       const p = bridgePending.get(id);
       if (!p) return;
       bridgePending.delete(id);
       p.reject(new Error('bridge request timeout'));
-    }, 45000).unref?.();
+    }, 45000);
+    timer.unref?.();
+    bridgePending.set(id, { resolve, reject, timer });
+    process.stdout.write(BRIDGE_PREFIX + JSON.stringify({ id, method, url, body, cb: bridgeCallbackUrl }) + '\n');
   });
 }
 
@@ -835,6 +838,7 @@ function bridgeResolve(resp) {
   const p = resp && bridgePending.get(resp.id);
   if (!p) return;
   bridgePending.delete(resp.id);
+  clearTimeout(p.timer); // 高频状态请求完成后不再保留 45 秒的空转定时器。
   p.resolve(resp);
 }
 
@@ -1170,6 +1174,9 @@ app.whenReady().then(async () => {
               }; })(),
               videos: [...document.querySelectorAll('.pet-sprite video')].map(v => ({readyState:v.readyState,width:v.videoWidth,height:v.videoHeight,time:v.currentTime,error:v.error?.message||null}))
             })`);
+            if (process.env.DAFEIYU_UPSTREAM_TEST === '1') {
+              report.upstreamChecks = await require('../../desktop/pet-features-ui.cjs')(first);
+            }
             report.cursorSource = x11Pointer ? 'X11 XQueryPointer' : 'Electron';
             report.nativeBounds = first.getContentBounds();
             writeFileSync(smokeOut + '.json', JSON.stringify(report, null, 2));

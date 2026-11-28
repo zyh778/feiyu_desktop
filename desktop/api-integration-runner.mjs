@@ -1,18 +1,29 @@
-/** 在隔离桌面中验证设置页接口、密钥文件、连接测试和真实碎碎念生成。 */
+/** 在隔离数据目录中验证设置页接口、密钥文件、连接测试和真实碎碎念生成。 */
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-if (!process.env.DISPLAY || process.env.DISPLAY === ':1') throw new Error('请通过 xvfb-run 启动隔离显示');
+import { createAutostart } from './autostart.mjs';
+import { electronRelativePath } from './platform.mjs';
+import eventStream from './event-stream.cjs';
+
+// 默认只验证隔离后台；--gui 保留原有 Linux 图形集成测试入口。
+const graphical = process.argv.includes('--gui');
+if (graphical && process.platform === 'linux' && (!process.env.DISPLAY || process.env.DISPLAY === ':1')) {
+  throw new Error('请通过 xvfb-run 启动隔离显示');
+}
 const root = process.cwd();
 const scratch = await mkdtemp(path.join(tmpdir(), 'dafeiyu-api-integration-'));
 const data = path.join(scratch, 'data');
 const reportPath = process.env.DAFEIYU_API_REPORT || path.join(scratch, 'result.json');
-const binary = path.join(root, 'runtime/electron/electron');
+const binary = graphical ? path.join(root, 'runtime/electron', electronRelativePath()) : process.execPath;
 const received = [];
 const modelRequests = [];
+let streamGate;
+let streamFinished = false;
+let sleepGate;
 
 /** 提供最小 OpenAI 兼容响应，并记录请求头与正文用于断言。 */
 const mock = createServer(async (req, res) => {
@@ -29,6 +40,20 @@ const mock = createServer(async (req, res) => {
   for await (const chunk of req) raw += chunk;
   const payload = JSON.parse(raw);
   received.push({ authorization: req.headers.authorization, body: payload });
+  if (payload.messages?.some(message => typeof message.content === 'string' && message.content.includes('__sleep_race__'))) {
+    sleepGate = Promise.withResolvers();
+    await sleepGate.promise;
+  }
+  if (payload.messages?.some(message => message.content === '__stream_incremental__')) {
+    streamGate = Promise.withResolvers();
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: '流式首段' } }] }) + '\n\n');
+    res.once('close', () => streamGate.resolve());
+    await streamGate.promise;
+    streamFinished = true;
+    if (!res.destroyed) res.end('data: ' + JSON.stringify({ choices: [{ delta: { content: '，回答完成。' }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+    return;
+  }
   if (payload.messages?.some(message => message.content === '__assistant_cancel__')) await new Promise(resolve => setTimeout(resolve, 2000));
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ choices: [{ message: { content: '接口连接成功，大肥鱼在这里。' } }] }));
@@ -70,8 +95,12 @@ try {
     DSH_PET_ELECTRON_PATH: binary,
     DAFEIYU_AUTOWHISPER: '0',
     XDG_CONFIG_HOME: path.join(scratch, 'profile'),
+    APPDATA: path.join(scratch, 'profile'),
+    DAFEIYU_HEADLESS: graphical ? '0' : '1',
   };
-  child = spawn(binary, [path.join(root, 'lib/desktop.js')], { env, stdio: 'ignore' });
+  const logs = [];
+  child = spawn(binary, [path.join(root, 'lib/desktop.js')], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => logs.push(String(chunk)));
   const { instance, health } = await waitInstance();
   results.push({ name: '独立版启动', ok: health.actions === 106 });
 
@@ -86,11 +115,11 @@ try {
   const enabledApp = await request(instance.port, '/desktop/app-settings', 'POST', {
     autostartEnabled: true,
   });
-  const autostartFile = path.join(scratch, 'profile', 'autostart', 'dafeiyu.desktop');
-  const autostartText = await readFile(autostartFile, 'utf8');
+  const autostartFile = createAutostart({ root, env }).file;
+  const autostartText = await readFile(autostartFile);
   results.push({
-    name: '登录自启写入 XDG 文件',
-    ok: enabledApp.autostartEnabled === true && autostartText.includes('--autostart') && autostartText.includes('X-Dafeiyu-Autostart=true'),
+    name: '登录自启写入当前用户登录项',
+    ok: enabledApp.autostartEnabled === true && ['--autostart', 'X-Dafeiyu-Autostart=true'].every(text => autostartText.includes(Buffer.from(text, process.platform === 'win32' ? 'utf16le' : 'utf8'))),
   });
   const disabledApp = await request(instance.port, '/desktop/app-settings', 'POST', {
     autostartEnabled: false,
@@ -99,6 +128,14 @@ try {
   try { await readFile(autostartFile); }
   catch { autostartRemoved = true; }
   results.push({ name: '关闭自启会移除登录项', ok: disabledApp.autostartEnabled === false && autostartRemoved });
+  // 同名外部文件导致登录项应用失败时，不能提前改写用户的已保存设置。
+  const beforeRejectedAutostart = await readFile(path.join(data, 'preferences.json'), 'utf8');
+  await writeFile(autostartFile, 'external-startup-entry');
+  const rejectedAutostart = await request(instance.port, '/desktop/app-settings', 'POST', { autostartEnabled: true });
+  results.push({ name: '登录项失败不覆盖外部文件或持久化错误设置', ok: rejectedAutostart.error?.includes('同名登录项')
+    && await readFile(autostartFile, 'utf8') === 'external-startup-entry'
+    && await readFile(path.join(data, 'preferences.json'), 'utf8') === beforeRejectedAutostart });
+  await unlink(autostartFile);
 
   const apiBase = `http://127.0.0.1:${mockPort}/v1`;
   const saved = await request(instance.port, '/desktop/ai', 'POST', {
@@ -111,7 +148,8 @@ try {
   results.push({ name: '密钥不回显', ok: !('apiKey' in publicSettings) && publicSettings.hasApiKey });
   const settingsFile = path.join(data, 'ai-settings.json');
   const mode = (await stat(settingsFile)).mode & 0o777;
-  results.push({ name: '密钥文件权限', ok: mode === 0o600 });
+  // Windows chmod 不表达 NTFS ACL；仅在 POSIX 平台验证 0600 权限位。
+  if (process.platform !== 'win32') results.push({ name: '密钥文件权限', ok: mode === 0o600 });
   const originalAi = await readFile(settingsFile, 'utf8');
   const models = await request(instance.port, '/desktop/ai/models');
   results.push({ name: '自动获取模型但不改变配置', ok: models.models?.length === 2 && modelRequests.at(-1) === 'Bearer integration-secret' && await readFile(settingsFile, 'utf8') === originalAi && !JSON.stringify(models).includes('integration-secret') });
@@ -141,15 +179,77 @@ try {
     name: '请求携带密钥与模型',
     ok: received.some(item => item.authorization === 'Bearer integration-secret' && item.body.model === 'integration-model'),
   });
+  // 上游睡眠：宿主幂等状态、停止手动/自动来源，并且不产生额外模型调用。
+  const beforeSleepCalls = received.length;
+  const sleeping = await request(instance.port, '/dsh-pet-7340/sleep?pet=dafeiyu', 'POST');
+  const firstSleepState = await request(instance.port, '/dsh-pet-7340/state');
+  const sleepAgain = await request(instance.port, '/dsh-pet-7340/sleep?pet=dafeiyu', 'POST');
+  results.push({ name: '睡眠状态同步且重复入睡幂等', ok: sleeping.sleeping === true && sleeping.changed === true
+    && sleepAgain.changed === false && firstSleepState.pets.dafeiyu.sleep.data.animation === '原地小憩沉眠' });
+  for (const [endpoint, payload] of [['whisper', {}], ['chat', { text: '休息时不生成' }], ['anim', { name: '涮火锅' }], ['broadcast', { text: '不要打扰' }]]) {
+    const blocked = await request(instance.port, '/dsh-pet-7340/' + endpoint + '?pet=dafeiyu', 'POST', payload);
+    results.push({ name: `睡眠期间不接受 ${endpoint} 打扰`, ok: blocked.reason === 'sleeping' && received.length === beforeSleepCalls });
+  }
+  const waking = await request(instance.port, '/dsh-pet-7340/wake?pet=dafeiyu', 'POST');
+  const wakeAgain = await request(instance.port, '/dsh-pet-7340/wake?pet=dafeiyu', 'POST');
+  results.push({ name: '点击或菜单唤醒的宿主接口保持幂等', ok: waking.sleeping === false && waking.changed === true && wakeAgain.changed === false });
+  const unknownSleep = await request(instance.port, '/dsh-pet-7340/sleep?pet=missing', 'POST');
+  results.push({ name: '睡眠拒绝不存在的宠物', ok: unknownSleep.reason === 'pet-not-found' });
+
+  // 模型生成中途入睡，迟到的回答不应写记忆或弹气泡。
+  const beforeLateReply = (await request(instance.port, '/dsh-pet-7340/state')).pets.dafeiyu.say.counter;
+  const lateReply = request(instance.port, '/dsh-pet-7340/chat?pet=dafeiyu', 'POST', { text: '__sleep_race__' });
+  for (let i = 0; i < 100 && !sleepGate; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  if (!sleepGate) throw new Error('休息竞态用例没有开始生成');
+  await request(instance.port, '/dsh-pet-7340/sleep?pet=dafeiyu', 'POST');
+  sleepGate.resolve();
+  const ignoredReply = await lateReply;
+  const afterLateReply = await request(instance.port, '/dsh-pet-7340/state');
+  results.push({ name: '入睡前尚未返回的模型回复不会打扰休息', ok: ignoredReply.reason === 'sleeping' && afterLateReply.pets.dafeiyu.say.counter === beforeLateReply });
+  await request(instance.port, '/dsh-pet-7340/wake?pet=dafeiyu', 'POST');
+
+  // 配置读写验证人物占比和动作频率，并确保异常输入不会改动已保存设置。
+  const currentPetConfig = await request(instance.port, '/dsh-pet-7340/config');
+  const featureConfig = { ...currentPetConfig.main, pets: [{ ...currentPetConfig.main.pets[0], sizePercent: 12 }], animationWeights: { idle: 30, turn: 10, move: 5 } };
+  const featureSaved = await request(instance.port, '/dsh-pet-7340/config', 'PUT', featureConfig);
+  results.push({ name: '占屏比例和动作频率可以保存并重读', ok: featureSaved.main?.pets[0].sizePercent === 12 && featureSaved.main?.animationWeights.idle === 30 });
+  const invalidWeights = await fetch(`http://127.0.0.1:${instance.port}/dsh-pet-7340/config`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...featureConfig, animationWeights: { idle: 90, turn: 20, move: 5 } }) });
+  const afterInvalidConfig = await request(instance.port, '/dsh-pet-7340/config');
+  results.push({ name: '动作频率超过百分百时拒绝写盘', ok: invalidWeights.status === 400 && afterInvalidConfig.main.animationWeights.idle === 30 });
+  await request(instance.port, '/dsh-pet-7340/config', 'PUT', currentPetConfig.main);
+
   // 快捷问答助手：页面、提问调用与空内容拦截
   const assistantPage = await fetch(`http://127.0.0.1:${instance.port}/desktop/assistant`).then(r => r.text());
   results.push({ name: '问答助手页面', ok: assistantPage.includes('回答此问题') && assistantPage.includes('文本翻译') });
+  // 实际请求打包后的脚本、样式与字体，确认便携包和离线环境可用。
+  for (const [file, mime] of [['assistant-markdown.js', 'text/javascript'], ['assistant-markdown.css', 'text/css'], ['markdown-fonts/KaTeX_Main-Regular.woff2', 'font/woff2']]) {
+    const response = await fetch(`http://127.0.0.1:${instance.port}/desktop/markdown/${file}`);
+    results.push({ name: `本地 Markdown 资源：${file}`, ok: response.ok && response.headers.get('content-type')?.includes(mime)
+      && (await response.arrayBuffer()).byteLength > 0 });
+  }
+  const rejectedAsset = await fetch(`http://127.0.0.1:${instance.port}/desktop/markdown/desktop.js`);
+  results.push({ name: '排版资源路由拒绝读取其他文件', ok: rejectedAsset.status === 404 });
   const asked = await request(instance.port, '/desktop/assistant/ask', 'POST', { text: '帮我总结：大肥鱼是很棒的桌宠。', mode: 'summary' });
   results.push({
     name: '问答助手调用自建接口',
-    ok: asked.reply === '接口连接成功，大肥鱼在这里。' && received.at(-1).body.messages[0].role === 'system',
+    ok: asked.reply === '接口连接成功，大肥鱼在这里。' && received.at(-1).body.messages[0].role === 'system'
+      && received.at(-1).body.messages[0].content.includes('Markdown') && received.at(-1).body.messages[0].content.includes('围栏代码块'),
   });
   const askedEmpty = await request(instance.port, '/desktop/assistant/ask', 'POST', { text: '   ', mode: 'ask' });
+  // 将模型结束锁在测试闸门后，首段必须在放行前通过正式路由抵达客户端。
+  const streamed = await fetch(`http://127.0.0.1:${instance.port}/desktop/assistant/ask`, {
+    method: 'POST', headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+    body: JSON.stringify({ text: '__stream_incremental__', stream: true }), signal: AbortSignal.timeout(3000),
+  });
+  const events = eventStream.readEvents(streamed.body);
+  const first = (await events.next()).value;
+  results.push({ name: '模型未结束前首段通过正式问答接口抵达', ok: first.event === 'delta'
+    && JSON.parse(first.data).text === '流式首段' && !streamFinished && received.at(-1).body.stream === true });
+  streamGate.resolve();
+  const remaining = [];
+  for await (const event of events) remaining.push(event);
+  results.push({ name: '流式后续内容与完成事件正确传递', ok: remaining.map(event => event.event).join(',') === 'delta,done'
+    && JSON.parse(remaining[0].data).text === '，回答完成。' && (await request(instance.port, '/health')).ai.busy === false });
   results.push({ name: '问答空内容拦截', ok: askedEmpty.error === '请输入内容后再提问' });
   const history = [{ role: 'user', content: '我叫小鱼' }, { role: 'assistant', content: '你好，小鱼。' }];
   const followUp = await request(instance.port, '/desktop/assistant/ask', 'POST', { text: '我叫什么？', mode: 'ask', history });
@@ -181,6 +281,7 @@ try {
   });
   results.push({ name: '可清除密钥', ok: cleared.hasApiKey === false });
 
+  if (!graphical) results.push({ name: '无界面模式不拉起 Electron 桌面进程', ok: !logs.join('').includes('desktop helper started') });
   await request(instance.port, '/shutdown', 'POST');
   for (let index = 0; index < 30 && child.exitCode === null; index += 1) {
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -189,6 +290,8 @@ try {
 } catch (error) {
   results.push({ name: '接口集成测试', ok: false, error: error.stack });
 } finally {
+  streamGate?.resolve();
+  sleepGate?.resolve();
   if (child && child.exitCode === null) child.kill('SIGTERM');
   await new Promise(resolve => mock.close(resolve));
 }

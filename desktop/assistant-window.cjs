@@ -1,19 +1,21 @@
 /** 快捷问答独立窗口：在鼠标所在屏幕居中唤起、半屏高度上限、固定常驻和点击外部隐藏。 */
-const { app, BrowserWindow, ipcMain, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, shell } = require('electron');
 const path = require('node:path');
 const { setX11SkipTaskbar } = require('../runtime/electron-helper/x11-taskbar.js');
 const { createX11PointerReader } = require('../runtime/electron-helper/x11-pointer.js');
-const { MIN_WIDTH, MIN_HEIGHT, heightLimit, centerInWorkArea, resizeBounds } = require('./assistant-geometry.cjs');
+const { DEFAULT_WIDTH, DEFAULT_HEIGHT, MIN_WIDTH, MIN_HEIGHT, heightLimit, centerInWorkArea, resizeBounds } = require('./assistant-geometry.cjs');
+// 与桌宠和设置窗口使用相同的平台应用身份。
 app.setName('大肥鱼');
-app.setDesktopName('dafeiyu');
-app.setPath('userData', path.join(app.getPath('appData'), 'dafeiyu-assistant'));
+if (process.platform === 'linux') app.setDesktopName('dafeiyu');
+if (process.platform === 'win32') app.setAppUserModelId('dafeiyu.desktop');
+app.setPath('userData', path.join(process.env.DAFEIYU_DATA_DIR || app.getPath('appData'), 'dafeiyu-assistant'));
 
 /** 页面只允许加载本机宿主；所有窗口控制只接受本窗口的主 frame。 */
 app.whenReady().then(() => {
   const url = process.argv[2];
   if (!/^http:\/\/127\.0\.0\.1:\d+\/desktop\/assistant$/.test(url || '')) return app.quit();
   const window = new BrowserWindow({
-    width: 600, height: 280, minWidth: MIN_WIDTH, minHeight: MIN_HEIGHT,
+    width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT, minWidth: MIN_WIDTH, minHeight: MIN_HEIGHT,
     frame: false, transparent: true, resizable: true, maximizable: false, fullscreenable: false,
     skipTaskbar: true, alwaysOnTop: true, show: false,
     icon: path.join(__dirname, '../assets/logo.png'), backgroundColor: '#00000000',
@@ -92,22 +94,17 @@ app.whenReady().then(() => {
       window.setBounds(resizeBounds(resize.bounds, resize.direction, input.x - resize.x, input.y - resize.y, resize.area), false);
     }
   });
-  /** 根据消息自然高度伸缩，最多半屏；手动拖动时暂停，超过上限的消息在页面内滚动。 */
-  ipcMain.on('assistant:fit-height', (event, requestedHeight) => {
-    if (!trusted(event) || resize || !Number.isFinite(requestedHeight)) return;
-    const bounds = window.getBounds();
-    const area = screen.getDisplayMatching(bounds).workArea;
-    applySizeLimits(area);
-    const height = Math.min(Math.max(Math.ceil(requestedHeight), MIN_HEIGHT), heightLimit(area));
-    window.setBounds({ ...bounds, height, y: Math.max(area.y + 8, Math.min(bounds.y, area.y + area.height - height - 8)) }, false);
-  });
   ipcMain.on('assistant:close', event => { if (trusted(event)) window.close(); });
   window.webContents.on('before-input-event', (event, input) => {
     if (input.type === 'keyDown' && input.key === 'Escape') { event.preventDefault(); window.close(); }
   });
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // Markdown 文档链接交给系统浏览器，不在问答窗口内打开外部页面。
+  window.webContents.setWindowOpenHandler(({ url: target }) => {
+    if (/^https?:\/\//i.test(target)) void shell.openExternal(target).catch(() => {});
+    return { action: 'deny' };
+  });
   window.webContents.on('will-navigate', (event, target) => { if (target !== url) event.preventDefault(); });
-  /** 每次唤起在鼠标所在屏幕工作区居中，保留上限内的手动尺寸和原有问答。 */
+  /** 每次唤起在鼠标所在屏幕工作区居中，保留默认或用户手动调整的尺寸和原有问答。 */
   const show = () => {
     if (window.isDestroyed()) return;
     const sample = pointer?.read();

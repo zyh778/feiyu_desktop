@@ -2,10 +2,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import geometry from './assistant-geometry.cjs';
-const { centerInWorkArea, heightLimit, resizeBounds } = geometry;
+const { DEFAULT_WIDTH, DEFAULT_HEIGHT, centerInWorkArea, heightLimit, resizeBounds } = geometry;
 const area = { x: 0, y: 24, width: 1280, height: 776 };
 
 test('窗口在选中屏幕的工作区中心打开，不再使用屏内鼠标坐标', () => {
+  assert.equal(DEFAULT_WIDTH, 600);
+  assert.equal(DEFAULT_HEIGHT, 280);
   assert.equal(typeof centerInWorkArea, 'function');
   assert.deepEqual(centerInWorkArea({ width: 600, height: 280 }, area), { x: 340, y: 272, width: 600, height: 280 });
   assert.equal(heightLimit(area), 388);

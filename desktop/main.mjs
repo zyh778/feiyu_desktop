@@ -3,31 +3,37 @@ import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { readFile, readdir, unlink } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createAutostart } from './autostart.mjs';
+import { desktopDataDir, electronRelativePath } from './platform.mjs';
+import { sendAssistantResponse } from './assistant-response.mjs';
 import { apply } from '../src/host/index.ts';
 import { readAllConfig } from '../src/host/config.ts';
 import { createStandaloneContext, createStandaloneLogger } from '../src/standalone/context.ts';
 import { createRequestListener } from '../src/standalone/server.ts';
 import { assistantMessages, createApiLlm, fetchApiModels, modelDiscoverySettings, normalizeAiSettings, publicAiSettings } from './api-llm.mjs';
 import {
-  autostartDesktopEntry,
   DEFAULT_APP_SETTINGS,
   normalizeAppSettings,
 } from './app-settings.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
-const DATA = process.env.DAFEIYU_DATA_DIR || path.join(process.env.XDG_DATA_HOME || path.join(homedir(), '.local/share'), 'dafeiyu');
+const DATA = desktopDataDir();
+// 打包后的宿主直接复用自身 Electron；源码启动仍使用项目内的独立运行时。
+const PACKAGED_ELECTRON = Boolean(process.versions.electron && process.env.ELECTRON_RUN_AS_NODE !== '1');
+process.env.DSH_PET_ELECTRON_PATH ||= PACKAGED_ELECTRON
+  ? process.execPath
+  : path.join(ROOT, 'runtime/electron', electronRelativePath());
 process.env.DSH_HOME = DATA;
 process.env.DAFEIYU_DESKTOP = '1';
 const USER = path.join(DATA, 'dsh-pet');
 const INSTANCE = path.join(DATA, 'instance.json');
 const AI_SETTINGS = path.join(DATA, 'ai-settings.json');
 const APP_SETTINGS = path.join(DATA, 'preferences.json');
-const AUTOSTART_FILE = path.join(process.env.XDG_CONFIG_HOME || path.join(homedir(), '.config'), 'autostart', 'dafeiyu.desktop');
+const autostart = createAutostart({ root: ROOT });
 
 /** 快捷问答四种模式的系统提示词（预设参考 cherry-studio 快捷助手的翻译/总结/解释）。 */
 const ASSISTANT_PROMPTS = {
@@ -94,7 +100,7 @@ function readAppSettings() {
     // 设置文件损坏时保留现有登录自启项，避免一次解析失败就把开机自启悄悄删掉。
     return {
       ...DEFAULT_APP_SETTINGS,
-      autostartEnabled: process.platform === 'linux' && existsSync(AUTOSTART_FILE),
+      autostartEnabled: autostart.isEnabled(),
     };
   }
 }
@@ -111,31 +117,19 @@ function writeAppSettings(input) {
   return settings;
 }
 
-/** 按设置创建或移除用户级 XDG 登录自启文件。 */
-function applyAutostart(enabled) {
-  if (process.platform !== 'linux') return false;
-  if (!enabled) {
-    if (existsSync(AUTOSTART_FILE)) {
-      const current = readFileSync(AUTOSTART_FILE, 'utf8');
-      if (current.includes('X-Dafeiyu-Autostart=true')) unlinkSync(AUTOSTART_FILE);
-    }
-    return false;
-  }
-  const executable = existsSync(path.join(homedir(), '.local/bin/dafeiyu'))
-    ? path.join(homedir(), '.local/bin/dafeiyu')
-    : path.join(ROOT, 'dafeiyu');
-  mkdirSync(path.dirname(AUTOSTART_FILE), { recursive: true });
-  writeFileSync(AUTOSTART_FILE, autostartDesktopEntry(executable), { mode: 0o644 });
-  return true;
-}
-
 /** 启动软件并将用户自建模型服务接回原播放器。 */
 async function main() {
   prepareConfig();
   const assets = (await readdir(path.join(ROOT, 'assets/webm'))).filter(name => name.endsWith('.webm'));
   if (process.argv.includes('--check')) {
     console.log(JSON.stringify({ name: '大肥鱼', actions: assets.length, config: paths.userFile, electron: process.env.DSH_PET_ELECTRON_PATH || null }));
+    // Electron 正常主进程不会因 async main 返回而自动退出，检查模式必须显式结束。
+    if (PACKAGED_ELECTRON) process.exit(0);
     return;
+  }
+  // 桌面模式启动前明确检查随包运行时，避免后台静默下载到另一目录。
+  if (process.env.DAFEIYU_HEADLESS !== '1' && !existsSync(process.env.DSH_PET_ELECTRON_PATH)) {
+    throw new Error('未找到 Electron 运行时，请先执行 npm run setup');
   }
   // 多次点击应用图标时复用已经运行的实例。
   if (existsSync(INSTANCE)) {
@@ -195,7 +189,7 @@ async function main() {
     return { activeShortcut: '', registered: false, error: appSettings.assistantShortcut ? '等待桌宠后台注册快捷键' : '' };
   }
 
-  try { applyAutostart(appSettings.autostartEnabled); }
+  try { autostart.apply(appSettings.autostartEnabled); }
   catch (error) { logger.warn(`应用开机自启设置失败：${error.message}`); }
 
   /** 设置页单独使用普通窗口，保存配置重启宠物时不会关闭设置。 */
@@ -254,8 +248,8 @@ async function main() {
       ai: { ...llm.status, ...ai },
       app: {
         ...appSettings,
-        autostartAvailable: process.platform === 'linux',
-        autostartEnabled: process.platform === 'linux' && existsSync(AUTOSTART_FILE),
+        autostartAvailable: autostart.available,
+        autostartEnabled: autostart.isEnabled(),
         shortcutStatus: assistantShortcutStatus(),
       },
       config: paths.userFile,
@@ -272,6 +266,23 @@ async function main() {
       if (url.pathname === '/desktop' && req.method === 'GET') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         res.end(await readFile(path.join(ROOT, 'desktop/settings.html')));
+      } else if (url.pathname === '/desktop/event-stream.js' && req.method === 'GET') {
+        // 浏览器与模型适配器共用同一个事件解析器。
+        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' });
+        res.end(await readFile(path.join(ROOT, 'desktop/event-stream.cjs')));
+      } else if (url.pathname.startsWith('/desktop/markdown/') && req.method === 'GET') {
+        // 只提供已打包的渲染器、样式和 KaTeX 字体，禁止任意路径读取。
+        const file = url.pathname.slice('/desktop/markdown/'.length);
+        if (!/^(assistant-markdown\.(js|css)|markdown-fonts\/KaTeX_[\w.-]+\.(woff2?|ttf))$/.test(file)) {
+          json(res, 404, { error: '没有此排版资源' });return;
+        }
+        const contents = await readFile(path.join(ROOT, 'lib', file));
+        const mime = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' };
+        res.writeHead(200, { 'content-type': mime[path.extname(file)], 'cache-control': 'no-cache' });
+        res.end(contents);
+      } else if (url.pathname === '/desktop/pet-weights.js' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' });
+        res.end(await readFile(path.join(ROOT, 'lib/pet-weights.js')));
       } else if (url.pathname === '/desktop/status' && req.method === 'GET') {
         json(res, 200, status());
       } else if (url.pathname === '/desktop/actions' && req.method === 'GET') {
@@ -339,12 +350,20 @@ async function main() {
             if (!result.ok) { json(res, 409, { error: result.error, activeShortcut: result.activeShortcut });return; }
             applied = true;
           }
-          try { appSettings = writeAppSettings(next); }
-          catch (error) {
+          const previousAutostart = autostart.isEnabled();
+          const changingAutostart = Object.hasOwn(input, 'autostartEnabled');
+          try {
+            // 系统登录项成功应用后再保存设置；失败时保留原配置和快捷键。
+            if (changingAutostart) autostart.apply(next.autostartEnabled);
+            appSettings = writeAppSettings(next);
+          } catch (error) {
+            if (changingAutostart && autostart.isEnabled() !== previousAutostart) {
+              try { autostart.apply(previousAutostart); }
+              catch (rollback) { logger.warn(`恢复登录自启设置失败：${rollback.message}`); }
+            }
             if (applied) await applyAssistantShortcut(appSettings.assistantShortcut);
             throw error;
           }
-          if (Object.hasOwn(input, 'autostartEnabled')) applyAutostart(appSettings.autostartEnabled);
           json(res, 200, status().app);
         } finally { updatingAppSettings = false; }
       } else if (url.pathname === '/desktop/open-settings' && req.method === 'POST') {
@@ -363,21 +382,9 @@ async function main() {
         if (!text) { json(res, 400, { error: '请输入内容后再提问' }); return; }
         const messages = assistantMessages(input.history, text);
         if (!readAiSettings().model) { json(res, 400, { error: '请先在桌宠设置中配置 AI 模型' }); return; }
-        // 关闭窗口或停止生成时，同时取消模型请求并释放服务忙碌状态。
-        const controller = new AbortController();
-        const cancel = () => controller.abort();
-        res.once('close', cancel);
-        try {
-          // 走与碎碎念/对话同一个 LLM 服务（llm.stream 非流式收集为一段文本）
-          let reply = '';
-          for await (const chunk of llm.stream({ system: ASSISTANT_PROMPTS[mode], messages, signal: controller.signal })) {
-            if (chunk && chunk.type === 'text' && typeof chunk.text === 'string') reply += chunk.text;
-          }
-          if (!reply.trim()) throw new Error('模型没有返回内容，请检查接口配置');
-          json(res, 200, { reply: reply.trim() });
-        } catch (error) {
-          if (!res.destroyed) json(res, 400, { error: String(error.message || error).slice(0, 240) });
-        } finally { res.off('close', cancel); }
+        // 提示模型使用可渲染的 Markdown，避免公式和代码被包成普通文字。
+        const system = ASSISTANT_PROMPTS[mode] + '\n请使用 Markdown 排版；数学公式用 $...$ 或 $$...$$，代码使用注明语言的围栏代码块。不要把整条回答包进一个代码块。';
+        await sendAssistantResponse(req, res, llm, { system, messages, stream: input.stream === true });
       } else if (url.pathname === '/desktop/preferences' && req.method === 'POST') {
         const input = await body(req);
         if (!Number.isInteger(input.whisperSec) || input.whisperSec < 30 || input.whisperSec > 86400) {

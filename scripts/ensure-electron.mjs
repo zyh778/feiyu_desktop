@@ -10,7 +10,8 @@
  * 跨平台一致，正确处理 symlink 与权限，不需要系统 unzip/tar）。
  *
  * 用法：
- *   node scripts/ensure-electron.mjs
+ *   node scripts/ensure-electron.mjs [--desktop]
+ *   --desktop 使用项目内 runtime/electron，供独立版启动入口使用。
  *
  * 环境变量：
  *   DSH_HOME                     DSH 主目录（默认 ~/.dsh）
@@ -22,22 +23,21 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { downloadArtifact } from '@electron/get';
 import extract from '@electron-internal/extract-zip';
+import { fileURLToPath } from 'node:url';
+import { electronRelativePath } from '../desktop/platform.mjs';
 
 const HOME = process.env.DSH_HOME || join(process.env.USERPROFILE || process.env.HOME || '', '.dsh');
 const VERSION = process.env.DSH_PET_ELECTRON_VERSION || '43.3.0';
 const MIRROR = process.env.DSH_PET_ELECTRON_MIRROR || 'https://npmmirror.com/mirrors/electron/';
-const TARGET_DIR = resolve(HOME, 'electron');
-
-// ---------- 平台适配（win32 / darwin / linux）----------
+// 独立版把运行时准备在项目内；原有 DSH 模式保留用户目录行为。
+const TARGET_DIR = process.argv.includes('--desktop')
+  ? fileURLToPath(new URL('../runtime/electron', import.meta.url))
+  : resolve(HOME, 'electron');
 const PLAT = process.platform;
-const ELECTRON_REL =
-  PLAT === 'win32'
-    ? 'electron.exe'
-    : PLAT === 'darwin'
-      ? join('Electron.app', 'Contents', 'MacOS', 'Electron')
-      : 'electron';
+const ELECTRON_REL = electronRelativePath();
 const EXE = join(TARGET_DIR, ELECTRON_REL);
 
+/** 复用已有运行时，否则下载当前平台的压缩包并校验解压结果。 */
 async function main() {
   if (existsSync(EXE)) {
     console.log(EXE);

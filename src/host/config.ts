@@ -67,10 +67,11 @@ export const ID_FORBIDDEN = /[\\/:\x00-\x1f]/;
  *   - `confineToScreen`：多屏是用户环境 / 使用习惯，不是宠物属性
  *
  * 不在名单里的顶层字段基座仍是**内置默认**：`whisperPrompt`（人设）、`memes`（表情包）、
- * `animations` / `animationWeights`（与素材根绑定）、`workStatusTexts`（文案）——一个种类一份
+ * `animations`（与素材根绑定）、`workStatusTexts`（文案）——一个种类一份
  * 动画池 / 一份人设 / 一个表情包目录，各写一份才是 pet pack 的意义。
  */
 const GLOBAL_DEFAULT_KEYS = [
+  'animationWeights', // 上游动作频率：用户层设为全局节奏，种类文件仍可单独覆盖。
   'physics',
   'confineToScreen',
   'whisperImageEnabled',
@@ -501,6 +502,8 @@ function mergePet(
     id,
     name,
     size: petNumber(p.size, base.size, 1, label, 'size', id),
+    // 旧配置没有此字段时保持缺省；渲染端统一按 20% 换算。
+    ...(typeof p.sizePercent === 'number' && Number.isFinite(p.sizePercent) && p.sizePercent >= 1 ? { sizePercent: p.sizePercent } : {}),
     balanceEnabled: petBool(p.balanceEnabled, base.balanceEnabled, label, 'balanceEnabled', id),
     whisperEnabled: petBool(p.whisperEnabled, base.whisperEnabled, label, 'whisperEnabled', id),
     workStatusEnabled: petBool(p.workStatusEnabled, base.workStatusEnabled, label, 'workStatusEnabled', id),
@@ -597,6 +600,8 @@ export function saveUserConfig(
     if (!id || id.length > 64 || ID_FORBIDDEN.test(id)) return null;
     const size = Number(pp.size);
     if (!Number.isFinite(size) || size <= 0) return null;
+    const sizePercent = pp.sizePercent;
+    if (sizePercent !== undefined && (typeof sizePercent !== 'number' || !Number.isFinite(sizePercent) || sizePercent < 1)) return null;
     // 显示名：可重复不校验唯一；缺失/留空/非字符串 → 按该宠物 id 处理（兼容旧配置）并告警
     let name = typeof pp.name === 'string' ? pp.name.trim() : '';
     if (!name) {
@@ -625,6 +630,7 @@ export function saveUserConfig(
       id,
       name,
       size,
+      ...(sizePercent !== undefined ? { sizePercent } : {}),
       balanceEnabled,
       whisperEnabled,
       workStatusEnabled,
@@ -646,6 +652,9 @@ export function saveUserConfig(
   // 传了就按白名单写入；没传则走下面的透传保留（用户手改的值原样不动）。
   const ph = o.physics;
   if (ph !== undefined && !physicsValid(ph)) return null;
+  // 动作频率为百分比，三项之外的余量留给随机动作，不允许合计超过 100。
+  const aw = o.animationWeights;
+  if (aw !== undefined && (!weightsValid(aw) || ['idle', 'turn', 'move'].reduce((sum, key) => sum + Number((aw as Record<string, unknown>)[key]), 0) > 100)) return null;
   // whisperModel / chatModel（碎碎念 / 对话各自的服务商 + 模型；设置页两个下拉框写的就是它们）：
   // 与 physics 同一套语义——传了就整段校验后进白名单，没传则走下面的透传保留。
   // 落盘时归一化成 { provider, model } 两个 trim 过的字符串（请求体多带的键不写进用户层）。
@@ -674,6 +683,10 @@ export function saveUserConfig(
   if (cie !== undefined) outConfig.chatImageEnabled = cie;
   if (cts !== undefined) outConfig.confineToScreen = cts;
   if (ph !== undefined) outConfig.physics = ph;
+  if (aw !== undefined) {
+    const weights = aw as Record<string, unknown>;
+    outConfig.animationWeights = { idle: Number(weights.idle), turn: Number(weights.turn), move: Number(weights.move) };
+  }
   if (wm !== undefined) outConfig.whisperModel = cleanModel(wm as Record<string, unknown>);
   if (cm !== undefined) outConfig.chatModel = cleanModel(cm as Record<string, unknown>);
   // 数值归一化落盘：请求体传 "9" 也存成 9（与读取侧 topFieldValid 的 Number() 口径一致）
@@ -689,6 +702,7 @@ export function saveUserConfig(
   if (cie !== undefined) bodyOwned.add('chatImageEnabled');
   if (cts !== undefined) bodyOwned.add('confineToScreen');
   if (ph !== undefined) bodyOwned.add('physics');
+  if (aw !== undefined) bodyOwned.add('animationWeights');
   if (wm !== undefined) bodyOwned.add('whisperModel');
   if (cm !== undefined) bodyOwned.add('chatModel');
   if (cmr !== undefined) bodyOwned.add('chatMemoryRounds');

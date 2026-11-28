@@ -1,3 +1,6 @@
+/** 快捷问答的默认窗口尺寸；用户未缩放时始终使用这组尺寸。 */
+const DEFAULT_WIDTH = 600;
+const DEFAULT_HEIGHT = 280;
 const MIN_WIDTH = 440;
 const MIN_HEIGHT = 240;
 const INSET = 8;
@@ -9,7 +12,7 @@ function limits(area) {
 /** 将窗口坐标限制到可见区间。 */
 const clamp = (value, minimum, maximum) => Math.min(Math.max(value, minimum), maximum);
 
-/** 自动高度、手动缩放及重新打开共用半屏上限。 */
+/** 默认高度和手动缩放共用半屏上限；内容超出时在记录区内滚动。 */
 function heightLimit(area) {
   return Math.max(1, Math.floor(area.height / 2));
 }
@@ -42,4 +45,4 @@ function resizeBounds(bounds, direction, deltaX, deltaY, area) {
   return { x: Math.round(left), y: Math.round(top), width: Math.round(right - left), height: Math.round(bottom - top) };
 }
 
-module.exports = { MIN_WIDTH, MIN_HEIGHT, heightLimit, centerInWorkArea, resizeBounds };
+module.exports = { DEFAULT_WIDTH, DEFAULT_HEIGHT, MIN_WIDTH, MIN_HEIGHT, heightLimit, centerInWorkArea, resizeBounds };

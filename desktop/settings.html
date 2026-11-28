@@ -140,11 +140,12 @@ footer a{color:var(--accent-text)}
     <div class="card">
       <div class="section-head"><svg class="icon"><use href="#i-sliders"></use></svg><h2>外观与启动</h2></div>
       <label class="field"><span>宠物名字</span><input id="name" type="text" maxlength="40"></label>
-      <label class="field"><span>大小 <strong id="size-value"></strong> px</span><input id="size" type="range" min="240" max="900" step="6"></label>
+      <label class="field"><span>画框大小上限 <strong id="size-value"></strong> px</span><input id="size" type="range" min="240" max="900" step="6"></label>
+      <label class="field"><span>人物占主屏宽度上限（%）</span><input id="size-percent" type="number" min="1" step="1" value="20"><small class="hint">按人物本体计算；实际大小同时受上方像素上限限制。</small></label>
       <label class="field"><span>初始位置（主显示器）</span><select id="corner"><option value="bottom-right">右下角</option><option value="bottom-left">左下角</option><option value="top-right">右上角</option><option value="top-left">左上角</option></select></label>
       <label class="field"><span>甩抛回弹范围</span><select id="throw-scope"><option value="single">仅在松手所在屏幕内回弹</option><option value="cross">允许跨屏幕甩抛</option></select><small class="hint">仅影响多显示器下的甩抛；拖动仍可移动宠物。</small></label>
       <label class="switch"><span>固定位置，关闭自动漫游</span><input id="fixed" type="checkbox"></label>
-      <label class="switch"><span>登录 Ubuntu 后自动启动</span><input id="autostart" type="checkbox"></label>
+      <label class="switch"><span>登录系统后自动启动</span><input id="autostart" type="checkbox"></label>
       <p id="autostart-hint" class="hint">登录桌面后自动启动桌宠，不会自动打开设置。</p>
       <div class="field">
         <span><label for="assistant-shortcut">快捷问答快捷键</label></span>
@@ -152,6 +153,11 @@ footer a{color:var(--accent-text)}
         <p class="hint">全局生效；填写 Ctrl+Alt+Q 等组合，留空关闭。</p>
         <p id="shortcut-state" class="hint" role="status">等待后台注册快捷键…</p>
       </div>
+      <div class="section-head"><h3>动作频率</h3><span id="weight-action" class="hint"></span></div>
+      <label class="field"><span>待机 <strong id="weight-idle-value"></strong>%</span><input id="weight-idle" type="range" min="0" max="100" step="1"></label>
+      <label class="field"><span>转向 <strong id="weight-turn-value"></strong>%</span><input id="weight-turn" type="range" min="0" max="100" step="1"></label>
+      <label class="field"><span>移动 <strong id="weight-move-value"></strong>%</span><input id="weight-move" type="range" min="0" max="100" step="1"></label>
+      <p class="hint">剩余概率自动分配给随机动作。固定位置开启时，转向与移动暂不参与随机链。</p>
       <button id="save" class="primary" disabled><svg class="icon"><use href="#i-check"></use></svg>保存设置</button>
     </div>
   </section>
@@ -173,6 +179,7 @@ footer a{color:var(--accent-text)}
     </div>
     <div class="card">
       <div class="section-head"><svg class="icon"><use href="#i-message"></use></svg><h2>陪伴</h2></div>
+      <div class="row"><button id="sleep-pet" type="button" disabled aria-pressed="false">让桌宠休息</button><span class="hint">休息时暂停漫游和自动碎碎念；点击桌宠也可唤醒。</span></div>
       <label class="switch"><span>AI 自动碎碎念</span><input id="whisper" type="checkbox"></label>
       <label class="field"><span>碎碎念间隔（秒）</span><input id="period" type="number" min="30" max="86400" step="30"></label>
       <div class="row"><button id="say" type="button" disabled><svg class="icon"><use href="#i-sparkles"></use></svg>现在说一句</button><span class="hint">使用上方填写的模型与接口</span></div>
@@ -188,8 +195,10 @@ footer a{color:var(--accent-text)}
 <footer><div>大肥鱼桌面版 1.3.1 · 保留原项目的全部透明动画<br>原项目与素材来源：<a href="https://github.com/PC2005-cloud/dsh-pet" target="_blank">PC2005-cloud/dsh-pet</a> · 原动画素材禁止商用</div><button id="quit" class="danger"><svg class="icon"><use href="#i-power"></use></svg>退出大肥鱼</button></footer>
 </main>
 <div id="notice" role="status"></div>
+<script src="/desktop/pet-weights.js"></script>
 <script>
 let config, aiSettings, appSettings, actions=[];
+let draftWeights, petSleeping=false;
 let aiDirty=false, discoveredModels=[], modelRequest=null, manualModel=false;
 let shortcutDirty=false, shortcutError='', shortcutSaving=false;
 const themeKey='dafeiyu-theme';
@@ -276,9 +285,29 @@ async function saveShortcut(){
   finally{shortcutSaving=false;updateShortcutState(appSettings);}
 }
 /** 显示真实模型调用状态，不依赖外部登录或工作日志。 */
-async function refreshStatus(){try{const status=await request('/desktop/status');const ai=status.ai;syncAiSettings(ai);updateShortcutState(status.app);element('status').textContent='接口：'+(ai.configured?ai.model+' · '+ai.baseUrl:'尚未配置，请填写接口地址和模型')+'\nAI：'+(!ai.configured?'等待配置':ai.busy?'正在生成…':ai.lastError?'调用失败：'+ai.lastError:ai.lastSuccessAt?'已成功生成，最近 '+new Date(ai.lastSuccessAt).toLocaleTimeString():'已就绪');}catch(error){element('status').textContent=error.message;}}
-/** 保存桌宠外观、位置和自动碎碎念周期。 */
-async function save(){const button=element('save');button.disabled=true;try{const period=Number(element('period').value);if(!Number.isFinite(period)||period<30||period>86400)throw new Error('碎碎念间隔应为 30 至 86400 秒');const pet={...config.pets[0],name:element('name').value.trim()||'大肥鱼',size:Number(element('size').value),fixedEnabled:element('fixed').checked,whisperEnabled:element('whisper').checked,position:{...config.pets[0].position,corner:element('corner').value}};const updated=await request('/dsh-pet-7340/config',{method:'PUT',body:JSON.stringify({...config,pets:[pet,...config.pets.slice(1)],confineToScreen:element('throw-scope').value==='single',eventsRefreshSec:{...config.eventsRefreshSec,whisper:period}})});config=updated.main;await request('/desktop/preferences',{method:'POST',body:JSON.stringify({whisperSec:period})});appSettings=await request('/desktop/app-settings',{method:'POST',body:JSON.stringify({autostartEnabled:element('autostart').checked})});updateAppSettingsState();notice('已保存，宠物配置正在更新');}catch(error){notice(error.message);}finally{button.disabled=false;}}
+async function refreshStatus(){try{const [status,state]=await Promise.all([request('/desktop/status'),request('/dsh-pet-7340/state')]);petSleeping=state.pets?.[config.pets[0].id]?.sleep?.data?.sleeping===true;element('sleep-pet').textContent=petSleeping?'唤醒桌宠':'让桌宠休息';element('sleep-pet').setAttribute('aria-pressed',String(petSleeping));element('sleep-pet').disabled=false;element('say').disabled=petSleeping;const ai=status.ai;syncAiSettings(ai);updateShortcutState(status.app);element('status').textContent='接口：'+(ai.configured?ai.model+' · '+ai.baseUrl:'尚未配置，请填写接口地址和模型')+'\nAI：'+(!ai.configured?'等待配置':ai.busy?'正在生成…':ai.lastError?'调用失败：'+ai.lastError:ai.lastSuccessAt?'已成功生成，最近 '+new Date(ai.lastSuccessAt).toLocaleTimeString():'已就绪');}catch(error){element('status').textContent=error.message;}}
+/** 滑块只调整当前项，剩余概率由同一份上游计算规则推导。 */
+function renderWeightControls(){for(const key of PetWeights.WEIGHT_KEYS){element('weight-'+key).value=draftWeights[key];element('weight-'+key+'-value').textContent=draftWeights[key];}element('weight-action').textContent='随机动作 '+PetWeights.actionPercent(draftWeights)+'%';}
+/** 睡眠状态只在当前运行中保存，不覆盖自动碎碎念的持久化开关。 */
+async function togglePetSleep(){const button=element('sleep-pet');button.disabled=true;try{await request('/dsh-pet-7340/'+(petSleeping?'wake':'sleep')+'?pet='+encodeURIComponent(config.pets[0].id),{method:'POST'});await refreshStatus();}catch(error){notice(error.message);}finally{button.disabled=false;}}
+/** 保存桌宠外观、位置、动作频率和自动碎碎念周期。 */
+async function save(){
+  const button=element('save');button.disabled=true;
+  try{
+    const period=Number(element('period').value);
+    const sizePercent=Number(element('size-percent').value);
+    if(!Number.isFinite(period)||period<30||period>86400)throw new Error('碎碎念间隔应为 30 至 86400 秒');
+    if(!Number.isFinite(sizePercent)||sizePercent<1)throw new Error('人物占屏比例必须是不小于 1 的数字');
+    const animationWeights=PetWeights.parseWeights(draftWeights);
+    if(!animationWeights)throw new Error('动作频率合计不能超过 100%');
+    const pet={...config.pets[0],name:element('name').value.trim()||'大肥鱼',size:Number(element('size').value),sizePercent,fixedEnabled:element('fixed').checked,whisperEnabled:element('whisper').checked,position:{...config.pets[0].position,corner:element('corner').value}};
+    const updated=await request('/dsh-pet-7340/config',{method:'PUT',body:JSON.stringify({...config,pets:[pet,...config.pets.slice(1)],animationWeights,confineToScreen:element('throw-scope').value==='single',eventsRefreshSec:{...config.eventsRefreshSec,whisper:period}})});
+    config=updated.main;
+    await request('/desktop/preferences',{method:'POST',body:JSON.stringify({whisperSec:period})});
+    appSettings=await request('/desktop/app-settings',{method:'POST',body:JSON.stringify({autostartEnabled:element('autostart').checked})});
+    updateAppSettingsState();notice('已保存，宠物配置正在更新');
+  }catch(error){notice(error.message);}finally{button.disabled=false;}
+}
 /** 保存用户自建接口；密钥留空时保留已有值，不把密钥回传到页面。 */
 async function saveAi(){const button=element('save-ai');button.disabled=true;try{aiSettings=await request('/desktop/ai',{method:'POST',body:JSON.stringify({baseUrl:element('api-base').value,model:element('api-model').value,apiKey:element('api-key').value})});updateAiState();element('ai-state').dataset.state='ok';element('ai-state').textContent='AI 接口已保存。';notice('AI 配置已保存');void refreshStatus();void fetchModels();}catch(error){element('ai-state').dataset.state='error';element('ai-state').textContent=error.message;}finally{button.disabled=false;}}
 /** 用当前表单值做一次最小请求，成功后显示实际延迟。 */
@@ -286,9 +315,11 @@ async function testAi(){const button=element('test-ai');button.disabled=true;ele
 /** 清除本机密钥，但保留接口地址和模型。 */
 async function clearKey(){if(!aiSettings.hasApiKey)return;element('clear-key').disabled=true;try{aiSettings=await request('/desktop/ai',{method:'POST',body:JSON.stringify({baseUrl:element('api-base').value,model:element('api-model').value,clearApiKey:true})});updateAiState();element('ai-state').dataset.state='ok';element('ai-state').textContent='本机保存的密钥已清除。';}catch(error){element('ai-state').dataset.state='error';element('ai-state').textContent=error.message;}finally{element('clear-key').disabled=!aiSettings.hasApiKey;}}
 /** 初始化设置页并保持状态信息同步。 */
-async function init(){try{const values=await Promise.all([request('/dsh-pet-7340/config'),request('/desktop/status'),request('/desktop/actions'),request('/desktop/ai'),request('/desktop/app-settings')]);config=values[0].main;actions=values[2];aiSettings=values[3];appSettings=values[4];const pet=config.pets[0];element('name').value=pet.name;element('size').value=pet.size;element('size-value').textContent=pet.size;element('corner').value=pet.position.corner;element('throw-scope').value=config.confineToScreen===true?'single':'cross';element('fixed').checked=pet.fixedEnabled;element('whisper').checked=pet.whisperEnabled;element('period').value=config.eventsRefreshSec.whisper;element('action-count').textContent=actions.length+' 个原版动作';element('save').disabled=false;element('save-ai').disabled=false;element('test-ai').disabled=false;element('say').disabled=false;updateAiState();updateAppSettingsState();preview(config.animations.idle[0]);showActions();await refreshStatus();}catch(error){notice(error.message);}}
+async function init(){try{const values=await Promise.all([request('/dsh-pet-7340/config'),request('/desktop/status'),request('/desktop/actions'),request('/desktop/ai'),request('/desktop/app-settings')]);config=values[0].main;actions=values[2];aiSettings=values[3];appSettings=values[4];const pet=config.pets[0];element('name').value=pet.name;element('size').value=pet.size;element('size-value').textContent=pet.size;element('size-percent').value=pet.sizePercent??20;draftWeights=PetWeights.parseWeights(config.animationWeights)||{idle:10,turn:5,move:5};renderWeightControls();element('corner').value=pet.position.corner;element('throw-scope').value=config.confineToScreen===true?'single':'cross';element('fixed').checked=pet.fixedEnabled;element('whisper').checked=pet.whisperEnabled;element('period').value=config.eventsRefreshSec.whisper;element('action-count').textContent=actions.length+' 个原版动作';element('save').disabled=false;element('save-ai').disabled=false;element('test-ai').disabled=false;element('say').disabled=false;updateAiState();updateAppSettingsState();preview(config.animations.idle[0]);showActions();await refreshStatus();}catch(error){notice(error.message);}}
 element('size').oninput=()=>element('size-value').textContent=element('size').value;element('search').oninput=showActions;element('save').onclick=save;element('save-ai').onclick=saveAi;element('test-ai').onclick=testAi;element('clear-key').onclick=clearKey;
 element('fetch-models').onclick=fetchModels;
+for(const key of PetWeights.WEIGHT_KEYS){element('weight-'+key).oninput=()=>{if(!draftWeights)return;draftWeights=PetWeights.withWeight(draftWeights,key,Number(element('weight-'+key).value));renderWeightControls();};}
+element('sleep-pet').onclick=togglePetSleep;
 element('manual-model').onclick=()=>{manualModel=!manualModel;renderModels();element(manualModel?'api-model':'api-model-select').focus();};
 element('api-model-select').onchange=()=>{element('api-model').value=element('api-model-select').value;aiDirty=true;};
 element('api-model').oninput=()=>{aiDirty=true;};

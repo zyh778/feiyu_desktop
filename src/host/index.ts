@@ -61,6 +61,7 @@
  *             依赖可解析后替换为 DSH 官方类型。
  */
 import { createReadStream, existsSync, fstatSync, readFileSync } from 'node:fs';
+import { SleepStore } from './sleep.ts';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
@@ -289,6 +290,8 @@ export function apply(ctx: any): void {
   // 轮询统一状态（S）：前端 1s 轮询的**唯一**数据源（余额 / 工作状态 / 通知 / 宠物说话）。
   // 所有写入走 state.writeSection / writePet（由它统一更新 counter），见 ./state 的说明。
   const state = new PollStateStore();
+  // 睡眠属于本次运行的会话状态；重启后自然清空，经统一状态通道同步窗口。
+  const sleep = new SleepStore((petId, data) => state.writePet(petId, 'sleep', data));
   // 工作状态联动快照（/work-status 端点响应，浏览器 1s 轮询）：state=当前活动状态（null=空闲）、
   // task=当前任务详情、ts=最近变化时间（轮询侧检测变化用）。气泡文案不在此：浏览器读配置
   // events.workStatusTexts（host 不内置文案）。
@@ -430,6 +433,7 @@ export function apply(ctx: any): void {
    *  调度侧的 lastWhisperAt 保证，不再需要一份 whisperCache（多端共享也由 S 天然保证）。
    *  配图（whisperImageEnabled 开启时）：从表情包池**随机抽 1 张**，把描述注入指令并随文本一起写。 */
   const publishWhisper = async (petId: string): Promise<boolean> => {
+    if (sleep.sleeping(petId)) return false;
     const cfg = readAllConfig(configPaths);
     const found = findPetInstance(cfg, petId);
     const conf = found ? found.conf : (cfg.main ?? {});
@@ -450,6 +454,8 @@ export function apply(ctx: any): void {
       );
       return false;
     }
+    // 模型返回期间可能已经入睡，不让迟到的自动回复打扰休息。
+    if (sleep.sleeping(petId)) return false;
     state.writePet(petId, 'say', result.image ? { text: result.text, image: result.image } : { text: result.text });
     return true;
   };
@@ -460,8 +466,9 @@ export function apply(ctx: any): void {
   const chatWithPet = async (
     petId: string,
     text: string,
-  ): Promise<{ ok: true } | { ok: false; reason: 'provider-missing' | 'generate-error'; message?: string }> =>
+  ): Promise<{ ok: true } | { ok: false; reason: 'provider-missing' | 'generate-error' | 'sleeping'; message?: string }> =>
     withMemoryLock(async () => {
+      if (sleep.sleeping(petId)) return { ok: false as const, reason: 'sleeping' as const, message: '桌宠正在休息，请先唤醒' };
       const cfg = readAllConfig(configPaths);
       const rounds = memoryRounds(petId, cfg);
       const found = findPetInstance(cfg, petId);
@@ -484,6 +491,7 @@ export function apply(ctx: any): void {
       // 模型：条目配置的 chatModel 优先（留空 = 不指定）；生成侧失败会回落到当前对话的模型重试一次
       const generated = await generateChat(ctx, system, list, text, pool, configuredModel(conf, 'chatModel'));
       if (!generated.ok) return generated;
+      if (sleep.sleeping(petId)) return { ok: false as const, reason: 'sleeping' as const, message: '桌宠已进入休息状态' };
       const now = Date.now();
       entry.messages.push({ role: 'user', content: text, ts: now });
       // 记忆只存正文（配图属展示层，不进上下文——否则下次请求会把标记当历史读回去）
@@ -706,6 +714,8 @@ export function apply(ctx: any): void {
   /** 拉起桌面 Helper：先探测本机 Electron；缺失时进程内异步下载
    *  （不 spawn 子进程，CLI node 与 DSH Desktop 均适用），下载完成后自动拉起。 */
   const startHelper = (): void => {
+    // 独立版无界面验证时不下载或拉起 Electron，避免测试干扰真实桌面。
+    if (process.env.DAFEIYU_DESKTOP === '1' && process.env.DAFEIYU_HEADLESS === '1') return;
     if (helper || electronEnsure || disposed) return;
     if (!hasDesktopPet) return; // 无宠物显示在桌面（display 含 desktop/both）：不启动
     // 无图形显示环境（Linux 服务器 / 容器）：直接放弃，不探测、不下载、不拉起。
@@ -958,6 +968,25 @@ export function apply(ctx: any): void {
         obj: state.read(),
         headers: { 'cache-control': 'no-cache, no-store' },
       };
+    }
+
+    // 上游睡眠语义：幂等睡下/叫醒，复用现有休息素材，重启后不保留睡眠。
+    if (rest === 'sleep' || rest === 'wake') {
+      if (method !== 'POST') return { kind: 'json', status: 405, obj: { error: 'method not allowed' } };
+      const cfg = readAllConfig(configPaths);
+      const petId = String(url.searchParams.get('pet') || resolveActivePetId());
+      if (!findPetInstance(cfg, petId)) return { kind: 'json', status: 404, obj: { ok: false, reason: 'pet-not-found' } };
+      if (rest === 'wake') return { kind: 'json', status: 200, obj: { ok: true, sleeping: false, changed: sleep.wake(petId) } };
+      const animation = '原地小憩沉眠';
+      const available = decideAnim({ cfg, requested: petId, active: petId, name: animation });
+      if (!available.ok) return { kind: 'json', status: 200, obj: { ok: false, reason: 'no-sleep-animation', message: '这只宠物没有休息动画' } };
+      return { kind: 'json', status: 200, obj: { ok: true, sleeping: true, changed: sleep.enter(petId, animation), animation } };
+    }
+
+    // 睡眠期间手动触发同样不打扰；快捷问答独立窗口不属于宠物事件，照常使用。
+    if (method === 'POST' && ['whisper', 'broadcast', 'anim', 'chat', 'balance'].includes(rest)
+      && sleep.sleeping(String(url.searchParams.get('pet') || resolveActivePetId()))) {
+      return { kind: 'json', status: 200, obj: { ok: false, reason: 'sleeping', message: '桌宠正在休息，请先点击桌宠或选择唤醒' } };
     }
 
     // 余额：/dsh-pet-7340/balance（POST = 立即刷新一次并写入 S，返回 {ok}）
@@ -1417,7 +1446,7 @@ export function apply(ctx: any): void {
         let min = Infinity;
         for (const pet of flattenPetList(cfg)) {
           const petId = String(pet.id ?? '');
-          if (!petId || pet.whisperEnabled !== true) continue;
+          if (!petId || pet.whisperEnabled !== true || sleep.sleeping(petId)) continue;
           const sec = whisperPeriodSec(cfg, petId);
           min = Math.min(min, sec);
           if (now - (lastWhisperAt.get(petId) ?? 0) < sec * 1000) continue;

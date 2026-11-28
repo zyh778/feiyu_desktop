@@ -12,6 +12,7 @@
 // 动画循环语义：进行中档位循环播（switchTo once=false），终态档位播一遍回 idle 链；
 //   回空闲时把正在循环的那段改成"播完即停"（见下面空闲分支），否则 ended 永不触发、链回不去。
 PetSprite.prototype.onWorkTick = function onWorkTick(snapshot, tick) {
+  if (this.sleeping) return; // 睡眠期间所有自动气泡和事件动画都不打扰。
   if (!this.pet.workStatusEnabled) return; // 未启用工作状态联动 -> 该宠物完全免疫（与浏览器一致）
   if (tick === 0 || tick === this.prevWorkTick) return;
   this.prevWorkTick = tick;
@@ -107,6 +108,7 @@ PetSprite.prototype.onBalanceTick = function onBalanceTick(state, tick) {
 // （非 ok 没有百分比语义，档位动画无从映射）。显隐/定时与成功路径同一套（10s 自动消失）；
 // 不 stopMove——本次没有动画要抢前台，宠物没必要停下漫游。
 PetSprite.prototype.showBalanceNotice = function showBalanceNotice(state) {
+  if (this.sleeping) return; // 睡眠期间所有自动气泡和事件动画都不打扰。
   if (!this.pet.balanceEnabled) return; // 门控与成功路径一致（未启用余额的宠物完全免疫）
   if (!state || state.ok) return;
   this.bubbleOn = true;
@@ -128,6 +130,7 @@ PetSprite.prototype.showBalanceNotice = function showBalanceNotice(state) {
 // 碎碎念展示（本宠物）：随机抽 events.whisper 动画 + 弹文本气泡（10s 消失，与余额同一语义）
 // image：host 随机抽定的配图名称（未开配图/池为空则空串，与浏览器端同一契约）
 PetSprite.prototype.showWhisper = function showWhisper(text, image) {
+  if (this.sleeping) return; // 睡眠期间所有自动气泡和事件动画都不打扰。
   const pool = this.animations.events?.whisper;
   if (!pool || pool.length === 0) {
     console.error('[dsh-pet] 配置缺少 animations.events.whisper，无法播放碎碎念动画');
@@ -163,6 +166,7 @@ PetSprite.prototype.showWhisper = function showWhisper(text, image) {
 
 // 余额展示（档位动画 + 气泡）：周期轮询与菜单点播共用同一展示路径，视觉/行为严格一致
 PetSprite.prototype.showBalanceNow = function showBalanceNow(state) {
+  if (this.sleeping) return; // 睡眠期间所有自动气泡和事件动画都不打扰。
   if (!state || !state.ok) return;
   const p = S.balancePercent(state);
   if (p === undefined) return; // 当前数据源没有百分比语义：不触发档位动画
@@ -262,6 +266,11 @@ async function pollStateOnce() {
   try {
     const s = await S.fetchState(STATE_URL);
     if (!s) return;
+    // 睡眠是持续状态而非一次性事件；首拉也应用，Helper 重载后仍能恢复睡姿。
+    for (const sprite of sprites) {
+      const sleeping = s.pets?.[sprite.pet.id]?.sleep?.data;
+      if (sleeping) sprite.applySleep(sleeping);
+    }
     if (stateBaseline === null) {
       stateBaseline = S.flattenCounters(s); // 首拉：只记基线，不渲染（避免启动/重载时重放旧气泡）
       return;

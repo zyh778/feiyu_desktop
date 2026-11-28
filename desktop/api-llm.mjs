@@ -1,4 +1,6 @@
 /** 使用用户自行配置的 OpenAI 兼容接口生成文本，不依赖 Codex 登录或本机会话。 */
+import eventStream from './event-stream.cjs';
+
 export const DEFAULT_AI_SETTINGS = {
   baseUrl: 'https://api.openai.com/v1',
   model: '',
@@ -127,13 +129,13 @@ function responseText(data) {
   return text;
 }
 
-/** 执行一次非流式 Chat Completions 请求。 */
-async function requestText(settings, options, fetchImpl, timeoutMs) {
+/** 共用请求参数；仅在接口明确拒绝 stream 时回退一次普通请求。 */
+async function requestCompletion(settings, options, fetchImpl, timeoutMs, stream) {
   if (!settings.model) throw new Error('请先填写模型名称');
   const controllerSignal = options.signal
     ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
     : AbortSignal.timeout(timeoutMs);
-  const headers = { 'content-type': 'application/json' };
+  const headers = { 'content-type': 'application/json', accept: stream ? 'text/event-stream' : 'application/json' };
   if (settings.apiKey) headers.authorization = `Bearer ${settings.apiKey}`;
   const response = await fetchImpl(completionUrl(settings.baseUrl), {
     method: 'POST',
@@ -141,22 +143,64 @@ async function requestText(settings, options, fetchImpl, timeoutMs) {
     body: JSON.stringify({
       model: settings.model,
       messages: apiMessages(options.system, options.messages),
-      stream: false,
+      stream,
     }),
     signal: controllerSignal,
   });
-  const raw = await response.text();
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    const reason = data?.error?.message || data?.message || `HTTP ${response.status}`;
+    if (stream && [400, 422].includes(response.status) && /stream/i.test(reason)
+      && /not support|unsupported|not allowed|must be false|不支持/i.test(reason)) {
+      return requestCompletion(settings, options, fetchImpl, timeoutMs, false);
+    }
+    // 先隐藏完整密钥再截断，避免长密钥的前缀被当作普通错误内容回显。
+    const safeReason = settings.apiKey ? String(reason).split(settings.apiKey).join('[已隐藏密钥]') : String(reason);
+    throw new Error(safeReason.replace(/\s+/g, ' ').slice(0, 240));
+  }
+  return { response, signal: controllerSignal };
+}
+
+/** 非流式连接测试和只返回 JSON 的兼容服务共用正文解析。 */
+async function jsonText(response) {
   let data;
-  try {
-    data = JSON.parse(raw);
-  } catch {
+  try { data = await response.json(); }
+  catch (error) {
+    if (['AbortError', 'TimeoutError'].includes(error.name)) throw error;
     throw new Error(`接口返回了非 JSON 内容（HTTP ${response.status}）`);
   }
-  if (!response.ok) {
-    const reason = data?.error?.message || data?.message || `HTTP ${response.status}`;
-    throw new Error(String(reason).replace(/\s+/g, ' ').slice(0, 240));
-  }
   return responseText(data);
+}
+
+/** 连接测试保持最小的普通请求，不依赖服务商是否支持 SSE。 */
+async function requestText(settings, options, fetchImpl, timeoutMs) {
+  const { response } = await requestCompletion(settings, options, fetchImpl, timeoutMs, false);
+  return jsonText(response);
+}
+
+/** 立即交付模型增量；完成标记缺失时不把被截断的回答记作成功。 */
+async function* requestChunks(settings, options, fetchImpl, timeoutMs) {
+  const { response, signal } = await requestCompletion(settings, options, fetchImpl, timeoutMs, true);
+  if (!response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
+    yield { type: 'text', text: await jsonText(response) };
+    return;
+  }
+  let completed = false;
+  let hasText = false;
+  for await (const event of eventStream.readEvents(response.body, { signal })) {
+    if (event.data.trim() === '[DONE]') { completed = true;break; }
+    let data;
+    try { data = JSON.parse(event.data); }
+    catch { throw new Error('接口返回了无效的流式数据'); }
+    if (!data || typeof data !== 'object') throw new Error('接口返回了无效的流式数据');
+    if (data.error || event.event === 'error') throw new Error(data.error?.message || data.message || '流式接口返回错误');
+    const choice = data.choices?.[0];
+    const text = contentText(choice?.delta?.content ?? choice?.text);
+    if (text) { hasText ||= Boolean(text.trim());yield { type: 'text', text }; }
+    if (choice?.finish_reason != null) { completed = true;break; }
+  }
+  if (!completed) throw new Error('流式响应意外结束，请重新生成');
+  if (!hasText) throw new Error('接口没有返回正文，请检查模型名称和接口兼容性');
 }
 
 /** 建立宿主期望的 AsyncIterable 模型服务，并记录最近一次真实调用状态。 */
@@ -179,20 +223,23 @@ export function createApiLlm({ loadSettings, fetchImpl = fetch, timeoutMs = 6000
       );
       return { reply, latencyMs: Date.now() - started };
     },
-    /** 生成文本后交回原项目的气泡、动画和记忆流程。 */
+    /** 逐段生成文本，继续兼容原项目的气泡、动画和记忆流程。 */
     async *stream(options) {
       if (status.busy) throw new Error('大肥鱼正在想上一句话，请稍后再试');
       status.busy = true;
+      let settings;
       try {
-        const text = await requestText(loadSettings(), options, fetchImpl, timeoutMs);
+        settings = loadSettings();
+        for await (const chunk of requestChunks(settings, options, fetchImpl, timeoutMs)) yield chunk;
         status.lastSuccessAt = new Date().toISOString();
         status.lastError = null;
-        yield { type: 'text', text };
       } catch (error) {
-        status.lastError = error?.name === 'TimeoutError'
+        let message = error?.name === 'TimeoutError'
           ? '接口请求超时，请检查网络或接口地址'
-          : String(error?.message || error).trim().slice(0, 240);
-        throw new Error(status.lastError);
+          : error?.name === 'AbortError' ? '已取消生成' : String(error?.message || error).trim();
+        if (settings?.apiKey) message = message.split(settings.apiKey).join('[已隐藏密钥]');
+        status.lastError = error?.name === 'AbortError' ? null : message.slice(0, 240);
+        throw new Error(message.slice(0, 240));
       } finally {
         status.busy = false;
       }
