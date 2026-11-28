@@ -1,6 +1,6 @@
 # 上游小功能迁入记录
 
-核对日期：2026-11-11。上游：[PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)。
+历史核对日期：2026-11-11。上游：[PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)。
 源码固定到 [7f6cc57c68e2106f5aaf08dfd51dace6559b32c6](https://github.com/PC2005-cloud/dsh-pet/tree/7f6cc57c68e2106f5aaf08dfd51dace6559b32c6)，当时最近发布版本为 0.4.7。
 
 ## 本轮实现
@@ -30,3 +30,15 @@
 - `npm run test:windows`：隔离窗口验证睡姿循环、点击唤醒、比例变化、菜单、设置控件，以及原有快捷问答与 Markdown。
 
 Linux 安装包只在当前 Windows 环境做归档与资源检查，Linux 实机运行仍需在目标系统验证。
+
+## 2026-11-28 追加迁入
+
+本次核对上游最新提交为 [556547a](https://github.com/PC2005-cloud/dsh-pet/commit/556547af0c7fddb266b21f9e33662002288e5232)。从近期提交中迁入与独立桌宠直接相关的交互改进。
+
+| 功能 | 上游依据 | 当前独立版的接入方式 |
+| --- | --- | --- |
+| 拖拽弹簧跟手开关 | [拖拽弹簧提交](https://github.com/PC2005-cloud/dsh-pet/commit/f11c23a39bee39e78c5fde48d714ec4bf14f7474) | `physics.dragSpring` 默认开启，设置页可切换为刚性实时跟随；旧配置缺失字段时保持弹簧行为，浏览器和 Electron Helper 共用校验与默认值 |
+| 说话气泡点击收缩 | [气泡戳破提交](https://github.com/PC2005-cloud/dsh-pet/commit/1388ffc66bff2c99fd547efc0667b0c840890069) | Electron Helper 的说话气泡支持点击后 420 ms 收缩消失，动画结束才清理正文，重复点击和迟到计时器不会影响新台词 |
+| 余额档位窄屏排版 | [余额气泡修复提交](https://github.com/PC2005-cloud/dsh-pet/commit/6d2dc949b2dc78c0a73247112971f90359a91c69) | 档位行改为左对齐并单独放宽气泡，避免窄窗口使用 `space-between` 产生过大的中间空白 |
+
+快捷键输入改为设置页按键录入，按键映射代码位于 `desktop/shortcut-capture.mjs`，支持修饰键、空格、方向键和 F1-F24，并沿用原有 Electron 冲突回退逻辑。
