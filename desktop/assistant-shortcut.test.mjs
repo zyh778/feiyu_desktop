@@ -8,6 +8,10 @@ test('快捷键兼容常见别名，按固定顺序输出并支持留空关闭',
   assert.equal(normalizeAssistantShortcut(' shift + ctrl + alt + q '), 'Control+Alt+Shift+Q');
   assert.equal(normalizeAssistantShortcut('Ctrl+Alt+Space'), 'Control+Alt+Space');
   assert.equal(normalizeAssistantShortcut('Ctrl+Alt+空格'), 'Control+Alt+Space');
+  assert.equal(normalizeAssistantShortcut('Win+Alt+Q', 'win32'), 'Alt+Super+Q');
+  assert.equal(normalizeAssistantShortcut('Super+Alt+Q', 'linux'), 'Alt+Super+Q');
+  assert.equal(normalizeAssistantShortcut('Ctrl+Alt+上翻页'), 'Control+Alt+PageUp');
+  assert.equal(normalizeAssistantShortcut('Ctrl+Alt+下翻页'), 'Control+Alt+PageDown');
   assert.equal(normalizeAssistantShortcut('Ctrl+Alt+Delete'), 'Control+Alt+Delete');
   assert.equal(normalizeAssistantShortcut('Ctrl+Alt+Plus'), 'Control+Alt+Plus');
   assert.equal(normalizeAssistantShortcut('CommandOrControl+Space', 'darwin'), 'Command+Space');

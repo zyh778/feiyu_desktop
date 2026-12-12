@@ -86,11 +86,15 @@ const server = createServer(async (req, res) => {
   }
   if (req.url === '/desktop/icon.png') return res.end(fs.readFileSync(path.join(__dirname, '../assets/logo.png')));
   if (req.url === '/desktop/event-stream.js') {
-    res.setHeader('content-type', 'text/javascript');
+    res.setHeader('content-type', 'text/javascript; charset=utf-8');
     return res.end(fs.readFileSync(path.join(__dirname, 'event-stream.cjs')));
   }
+  if (req.url === '/desktop/shortcut-capture.js') {
+    res.setHeader('content-type', 'text/javascript; charset=utf-8');
+    return res.end(fs.readFileSync(path.join(__dirname, 'shortcut-capture.mjs')));
+  }
   if (req.url === '/desktop/pet-weights.js') {
-    res.setHeader('content-type', 'text/javascript');
+    res.setHeader('content-type', 'text/javascript; charset=utf-8');
     return res.end(fs.readFileSync(path.join(__dirname, '../lib/pet-weights.js')));
   }
   if (req.url.startsWith('/desktop/markdown/')) {
@@ -107,6 +111,7 @@ const server = createServer(async (req, res) => {
   if (req.url === '/desktop/app-settings' && req.method === 'GET') return res.end(JSON.stringify(publicApp()));
   if (req.url === '/desktop/actions') return res.end('[]');
   if (req.url === '/dsh-pet-7340/config') return res.end(JSON.stringify({ main: { pets: [{ id: 'dafeiyu', name: '大肥鱼', size: 306, position: { corner: 'bottom-right' } }], eventsRefreshSec: { whisper: 300 }, animations: { idle: ['待机'] } } }));
+  if (req.url === '/dsh-pet-7340/state') return res.end(JSON.stringify({ pets: { dafeiyu: { sleep: { data: { sleeping: false } } } } }));
   let raw = '';
   for await (const chunk of req) raw += chunk;
   const payload = raw ? JSON.parse(raw) : {};
@@ -385,6 +390,15 @@ async function run() {
       await until(() => settingsEval(`!shortcutSaving && document.getElementById('shortcut-state').textContent.includes('已关闭')`), '无法关闭快捷键');
       assert.equal(savedShortcut, '');
     });
+    await check('流式输出、离线 Markdown/公式渲染与两类复制按钮', async () => {
+      await show();
+      await evaluate(`document.getElementById('clear-chat').click();true`);
+      assistant.setSize(600, 280);
+      await sleep(150);
+      process.env.DAFEIYU_UI_OUTPUT ||= path.join(scratch, 'assistant');
+      const streamChecks = await require('./assistant-stream-ui.cjs')(assistant);
+      assert.ok(streamChecks.length >= 9);
+    });
     await check('ESC 正常关闭助手窗口', async () => {
       await show();
       mouse('key', '--clearmodifiers', 'Escape');
@@ -393,7 +407,7 @@ async function run() {
   } catch (error) { results.push({ name: '测试启动', ok: false, error: error.stack }); }
   finally {
     try { mouse('mouseup', 1); } catch {}
-    const passed = results.length === 19 && results.every(result => result.ok);
+    const passed = results.length === 20 && results.every(result => result.ok);
     fs.writeFileSync(path.join(scratch, 'result.json'), JSON.stringify({ passed, results }, null, 2));
     console.log(JSON.stringify({ passed, report: path.join(scratch, 'result.json') }));
     server.close();

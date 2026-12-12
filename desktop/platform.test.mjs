@@ -49,6 +49,51 @@ test('Linux 登录项可以开启、识别并关闭', t => {
   assert.equal(existsSync(autostart.file), false);
 });
 
+test('Linux 打包版登录自启指向打包可执行文件而非 app.asar', t => {
+  const dir = scratch(t).replaceAll('\\', '/');
+  const autostart = createAutostart({
+    root: '/usr/lib/dafeiyu-desktop/resources/app.asar',
+    platform: 'linux',
+    home: dir,
+    env: { XDG_CONFIG_HOME: dir },
+    packaged: true,
+    execPath: '/usr/lib/dafeiyu-desktop/dafeiyu',
+  });
+  autostart.apply(true);
+  const content = readFileSync(autostart.file, 'utf8');
+  assert.match(content, /Exec="\/usr\/lib\/dafeiyu-desktop\/dafeiyu" --autostart/);
+  assert.doesNotMatch(content, /app\.asar/);
+  autostart.apply(false);
+  assert.equal(existsSync(autostart.file), false);
+});
+
+test('Windows 打包版登录自启优先使用解包脚本并传入可执行文件路径', { skip: process.platform !== 'win32' }, t => {
+  const dir = scratch(t);
+  const resources = path.join(dir, 'resources');
+  const asarRoot = path.join(resources, 'app.asar');
+  const unpackedScript = path.join(resources, 'app.asar.unpacked', 'desktop', 'windows-shortcut.ps1');
+  mkdirSync(path.dirname(unpackedScript), { recursive: true });
+  writeFileSync(unpackedScript, '# unpacked stub\n');
+  const exe = path.join(dir, 'dafeiyu.exe');
+  let invocation;
+  const autostart = createAutostart({
+    root: asarRoot,
+    platform: 'win32',
+    env: { APPDATA: dir },
+    packaged: true,
+    execPath: exe,
+    run(command, args, options) {
+      invocation = { command, args, options };
+      writeFileSync(autostart.file, Buffer.from('X-Dafeiyu-Autostart=true', 'utf16le'));
+    },
+  });
+  autostart.apply(true);
+  assert.equal(invocation.args[invocation.args.indexOf('-File') + 1], unpackedScript);
+  assert.equal(invocation.args[invocation.args.indexOf('-ExecutablePath') + 1], exe);
+  assert.equal(invocation.args.at(-1), '-Autostart');
+  autostart.apply(false);
+});
+
 test('同名外部登录项不会被开启或关闭操作覆盖', t => {
   const dir = scratch(t).replaceAll('\\', '/');
   const autostart = createAutostart({ root: dir, platform: 'linux', home: dir, env: { XDG_CONFIG_HOME: dir } });

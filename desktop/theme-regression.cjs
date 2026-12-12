@@ -1,6 +1,7 @@
 /** 在隔离 Electron 窗口中验证设置页主题切换、系统偏好和持久化。 */
 const { app, BrowserWindow, nativeTheme } = require('electron');
 const assert = require('node:assert/strict');
+const { createServer } = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -36,7 +37,36 @@ const reload = window => new Promise(resolve => {
 app.whenReady().then(async () => {
   const results = [];
   let window;
+  // 设置页使用 ES Module 导入快捷录入模块，必须经同源本机 HTTP 提供，不能用 file:// 加载。
+  const server = createServer((req, res) => {
+    if (req.url === '/desktop') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      return res.end(fs.readFileSync(path.join(root, 'desktop/settings.html')));
+    }
+    if (req.url === '/desktop/shortcut-capture.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+      return res.end(fs.readFileSync(path.join(root, 'desktop/shortcut-capture.mjs')));
+    }
+    if (req.url === '/desktop/pet-weights.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+      return res.end(fs.readFileSync(path.join(root, 'lib/pet-weights.js')));
+    }
+    if (req.url === '/desktop/icon.png') {
+      res.writeHead(200, { 'content-type': 'image/png' });
+      return res.end(fs.readFileSync(path.join(root, 'assets/logo.png')));
+    }
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    if (req.url === '/desktop/actions') return res.end('[]');
+    if (req.url === '/desktop/ai') return res.end(JSON.stringify({ baseUrl: 'https://api.openai.com/v1', model: '', hasApiKey: false, configured: false }));
+    if (req.url === '/desktop/app-settings') return res.end(JSON.stringify({ autostartEnabled: false, autostartAvailable: true, assistantShortcut: 'Control+Alt+Space', shortcutStatus: { registered: false, activeShortcut: '', error: '' } }));
+    if (req.url === '/desktop/status') return res.end(JSON.stringify({ ai: { baseUrl: 'https://api.openai.com/v1', model: '', hasApiKey: false, configured: false }, app: { autostartEnabled: false, autostartAvailable: true, assistantShortcut: 'Control+Alt+Space', shortcutStatus: { registered: false, activeShortcut: '', error: '' } } }));
+    if (req.url === '/dsh-pet-7340/config') return res.end(JSON.stringify({ main: { pets: [{ id: 'dafeiyu', name: '大肥鱼', size: 306, sizePercent: 20, fixedEnabled: false, whisperEnabled: false, position: { corner: 'bottom-right' } }], eventsRefreshSec: { whisper: 300 }, animations: { idle: ['待机'] } } }));
+    if (req.url === '/dsh-pet-7340/state') return res.end(JSON.stringify({ pets: { dafeiyu: { sleep: { data: { sleeping: false } } } } }));
+    res.end('{}');
+  });
   try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${server.address().port}/desktop`;
     nativeTheme.themeSource = 'light';
     window = new BrowserWindow({
       show: true,
@@ -44,7 +74,7 @@ app.whenReady().then(async () => {
       height: 820,
       webPreferences: { contextIsolation: true, sandbox: true },
     });
-    await window.loadFile(path.join(root, 'desktop/settings.html'));
+    await window.loadURL(url);
     await settle();
     const initial = await snapshot(window);
     assert.equal(initial.theme, 'light', '首次打开未跟随浅色系统');
@@ -88,10 +118,12 @@ app.whenReady().then(async () => {
     results.push({ name: '默认跟随系统', ok: true }, { name: '手动切换暗色', ok: true },
       { name: '暗色选择持久化', ok: true }, { name: '切回浅色', ok: true });
     fs.writeFileSync(reportPath, JSON.stringify({ passed: true, results, initial, dark, restored, systemDark, light }, null, 2));
+    server.close();
     app.exit(0);
   } catch (error) {
     results.push({ name: '设置页暗色模式', ok: false, error: error.stack });
     fs.writeFileSync(reportPath, JSON.stringify({ passed: false, results }, null, 2));
+    server.close();
     app.exit(1);
   }
 });

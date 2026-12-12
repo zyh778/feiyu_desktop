@@ -15,6 +15,7 @@ if (graphical && process.platform === 'linux' && (!process.env.DISPLAY || proces
   throw new Error('请通过 xvfb-run 启动隔离显示');
 }
 const root = process.cwd();
+const expectedVersion = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;
 const scratch = await mkdtemp(path.join(tmpdir(), 'dafeiyu-api-integration-'));
 const data = path.join(scratch, 'data');
 const reportPath = process.env.DAFEIYU_API_REPORT || path.join(scratch, 'result.json');
@@ -78,7 +79,7 @@ async function waitInstance() {
     try {
       const instance = JSON.parse(await readFile(path.join(data, 'instance.json'), 'utf8'));
       const health = await request(instance.port, '/health');
-      if (health.version === '1.3.1') return { instance, health };
+      if (health.version === expectedVersion) return { instance, health };
     } catch {}
     await new Promise(resolve => setTimeout(resolve, 100));
   }

@@ -2,6 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { captureShortcut, displayShortcut } from './shortcut-capture.mjs';
+import shortcuts from './assistant-shortcut.cjs';
+const { normalizeAssistantShortcut } = shortcuts;
 
 /** 构造最小 KeyboardEvent 形状，避免单测依赖浏览器窗口。 */
 const key = (value, modifiers = {}) => ({ key: value, repeat: false, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...modifiers });
@@ -21,6 +23,16 @@ test('修饰键等待主键，退格清空，普通裸字母拒绝', () => {
   assert.equal(captureShortcut(key('Unidentified', { ctrlKey: true })).state, 'error');
 });
 
-test('显示文本隐藏 Electron 平台名称', () => {
+test('显示文本按平台适配且都能无损回传给快捷键校验', () => {
   assert.equal(displayShortcut('Control+Alt+Super+Space'), 'Ctrl+Alt+Win+空格');
+  assert.equal(displayShortcut('Control+Alt+Super+Space', 'linux'), 'Ctrl+Alt+Super+空格');
+  for (const [platform, raw] of [
+    ['win32', 'Control+Alt+Super+Space'],
+    ['linux', 'Control+Alt+Super+PageUp'],
+    ['win32', 'Control+Alt+PageDown'],
+    ['darwin', 'Alt+Command+Return'],
+    ['linux', 'F8'],
+  ]) {
+    assert.equal(normalizeAssistantShortcut(displayShortcut(raw, platform), platform), raw);
+  }
 });

@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 
 if (!process.env.DISPLAY || process.env.DISPLAY === ':1') throw new Error('请通过 xvfb-run 启动隔离显示');
 const root = process.cwd();
+const expectedVersion = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;
 const scratch = await mkdtemp(path.join(tmpdir(), 'dafeiyu-taskbar-'));
 const data = path.join(scratch, 'data');
 const binary = path.join(root, 'runtime/electron/electron');
@@ -41,14 +42,14 @@ const waitWindow = async title => {
 };
 /** 读取窗口管理器属性。 */
 const prop = (id, name) => execFileSync('xprop', ['-id', id, name], { encoding: 'utf8', timeout: 2000, maxBuffer: 8 * 1024 * 1024 });
-/** 轮询主实例，直到健康接口返回 1.3.1。 */
+/** 轮询主实例，直到健康接口返回当前包版本。 */
 const waitInstance = async () => {
   for (let index = 0; index < 200; index += 1) {
     try {
       const instance = JSON.parse(await readFile(path.join(data, 'instance.json'), 'utf8'));
       const response = await fetch(`http://127.0.0.1:${instance.port}/health`);
       const health = await response.json();
-      if (health.version === '1.3.1') return { instance, health };
+      if (health.version === expectedVersion) return { instance, health };
     } catch {}
     await new Promise(resolve => setTimeout(resolve, 100));
   }
