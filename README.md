@@ -77,16 +77,16 @@ npm start -- --settings
 发行构建使用随包 Electron，不依赖目标机器另外安装 Node.js：
 
 ```powershell
-npm run package:win   # dist/dafeiyu-1.3.1-win-x64/dafeiyu.exe + portable.zip
-npm run package:deb   # dist/dafeiyu-desktop_1.3.1_amd64.deb
+npm run package:win   # dist/dafeiyu-1.3.2-win-x64/dafeiyu.exe + portable.zip
+npm run package:deb   # dist/dafeiyu-desktop_1.3.2_amd64.deb
 npm run package:all   # 同时生成 Windows 和 Debian 产物
 ```
 
-Windows 产物是便携目录和 ZIP，`dafeiyu.exe` 与 `resources/` 必须保持同级；Debian 产物是 amd64 `.deb`，安装后入口为 `/usr/lib/dafeiyu-desktop/dafeiyu`，菜单文件位于 `/usr/share/applications/dafeiyu.desktop`。打包脚本会按目标平台下载 Electron 43.3.0，并将主入口、106 段动画、设置页、快捷问答和桌宠 Helper 放入标准 `app.asar`。
+Windows 产物是便携目录和 ZIP，`dafeiyu.exe` 与 `resources/` 必须保持同级；Debian 产物是 amd64 `.deb`，安装后入口为 `/usr/lib/dafeiyu-desktop/dafeiyu`（同时提供 `/usr/bin/dafeiyu` 命令软链），菜单文件位于 `/usr/share/applications/dafeiyu.desktop`。打包脚本会按目标平台下载 Electron 43.3.0，将主入口、106 段动画、设置页、快捷问答和桌宠 Helper 放入标准 `app.asar`，并将外部进程所需的托盘脚本/图标解包到 `app.asar.unpacked`，为 Linux `.deb` 附带 `koffi` X11 原生模块。
 
 快捷问答从模型接口到页面使用 SSE 增量传输，正常生成无需等待整段回答。只返回普通 JSON 的兼容服务仍可使用；若服务明确拒绝流式参数，会回退一次普通请求。旧客户端不请求 SSE 时，后台继续返回完整 JSON。更新代码并构建后，请从托盘退出旧进程再重新启动，以加载新的后台和页面。
 
-`npm test` 验证接口、流式解析与取消、平台初始化、路径、登录项和请求定时器释放；`npm run test:api` 在隔离数据目录中验证真实本机 HTTP 接口及流式首段交付，可在 Windows 和 Linux 运行，不打开窗口、不使用用户密钥。Windows 可运行 `npm run test:windows` 检查原生透明窗口、动画播放、设置和问答窗口，以及流式增量、停止、草稿、滚动和安全 Markdown，截图及报告写入 `.cache/`；此测试会短暂打开测试窗口。`test:interaction`、`test:theme`、`test:assistant`、`test:taskbar` 和 `test:api:desktop` 需要 Linux 的 Xvfb 图形环境。`upstream-assets.json` 记录全部原始动画的哈希和来源。
+`npm test` 验证接口、流式解析与取消、平台初始化、路径、登录项、打包结构和请求定时器释放；`npm run test:api` 在隔离数据目录中验证真实本机 HTTP 接口及流式首段交付，可在 Windows 和 Linux 运行，不打开窗口、不使用用户密钥。Windows 可运行 `npm run test:windows`、Linux 可运行 `npm run test:linux` 检查原生透明窗口、动画播放、设置和问答窗口，以及流式增量、停止、草稿、滚动和安全 Markdown，截图及报告写入 `.cache/`；此测试会短暂打开测试窗口。`test:interaction`、`test:theme`、`test:assistant`、`test:taskbar`、`test:linux` 和 `test:api:desktop` 需要 Linux 的 Xvfb 图形环境。`upstream-assets.json` 记录全部原始动画的哈希和来源。
 
 本轮迁入的上游小功能与来源提交见 [迁入记录](docs/upstream-features-2026-11-11.md)，包括睡眠/唤醒、动作频率、人物占屏比例、拖拽弹簧跟手、说话气泡收缩、余额档位排版，以及画布原点和子菜单收起修复。
 
@@ -145,3 +145,11 @@ Windows 产物是便携目录和 ZIP，`dafeiyu.exe` 与 `resources/` 必须保�
 - 现有自动随机链新增“全部动作”池，106 段动作都可以自动随机播放，包括余额、工作状态、碎碎念、拖拽和点击动作；不需要额外轮播定时器。
 - 设置页新增“登录 Ubuntu 后自动启动”，通过用户级 `~/.config/autostart/dafeiyu.desktop` 生效。
 - 开机自启与宠物外观设置共用保存按钮；页面间距和卡片留白同步收紧。
+
+## 1.3.2 跨平台功能同步与 Linux 适配完善
+
+- 全面同步 Windows 与 Linux 双端能力：SSE 快捷问答流式输出、离线 Markdown/KaTeX 渲染与代码/回答复制、280 px 可缩放问答窗口、上游桌宠交互（睡眠/唤醒、动作频率、人物占屏上限、拖拽弹簧开关、说话气泡点击收缩、余额档位排版）及设置页直接按键录入快捷键。
+- 修复 Linux `.deb` 打包运行缺口：打包模式下登录自启正确写入 `/usr/lib/dafeiyu-desktop/dafeiyu`，Ayatana 托盘脚本与图标自动解包至 `app.asar.unpacked`，DEB 附带 Linux `koffi` 原生模块以保持 X11 点击穿透与隐藏 Dock 能力，并补充 `/usr/bin/dafeiyu` 命令软链与推荐依赖。
+- 完善 `install.sh`：安装前校验运行时与构建产物，仅同步运行所需文件（跳过 `.git`、`dist`、`.cache` 等目录）。
+- 修复设置页快捷键录入 `Win`/`Super`/`上翻页`/`下翻页` 别名回传与 Linux 平台标签显示。
+- 补齐 Linux Xvfb 图形回归：`test:theme` 改由同源本地 HTTP 加载 ES Module，`test:assistant` 补全 `/desktop/shortcut-capture.js` 与流式/Markdown/复制检查，新增 `npm run test:linux` 对齐 Windows 端全量冒烟检查。
