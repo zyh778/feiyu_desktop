@@ -75,7 +75,7 @@ app.on('will-quit', () => {
   x11Pointer?.close();
 });
 const { execFileSync } = require('node:child_process');
-const { copyFileSync, readFileSync, readdirSync, statSync, writeFileSync } = require('node:fs');
+const { copyFileSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } = require('node:fs');
 const fsPromises = require('node:fs/promises');
 // 点击穿透兜底通道的纯判定（不依赖 Electron 的 forward 鼠标钩子；见文件头注释）
 const { decideWindowIgnore, pointerZone } = require('./pointer-target.js');
@@ -437,13 +437,22 @@ async function connectAssistantShortcut(controlUrl) {
   }
 }
 
+/** 外部进程（如 Python 托盘）不能读取 app.asar 内部文件，优先解析到 app.asar.unpacked。 */
+function unpackedAssetPath(filePath) {
+  const unpacked = filePath.replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
+  return unpacked !== filePath && existsSync(unpacked) ? unpacked : filePath;
+}
+
 /** 创建常驻托盘入口；托盘菜单负责设置、显隐、重载和退出。 */
 function createTray(controlUrl) {
   if (process.platform === 'linux' && !useElectronTray && !tray && !trayProcess) {
     // GNOME 的 AppIndicator 对 Electron 临时 IconName 支持不完整；优先使用原生 Ayatana 托盘。
     const child = require('node:child_process').spawn(
       process.env.DAFEIYU_PYTHON || 'python3',
-      [path.join(__dirname, 'tray-appindicator.py'), path.join(__dirname, '../../assets/tray-icon.png')],
+      [
+        unpackedAssetPath(path.join(__dirname, 'tray-appindicator.py')),
+        unpackedAssetPath(path.join(__dirname, '../../assets/tray-icon.png')),
+      ],
       {
         env: {
           ...process.env,

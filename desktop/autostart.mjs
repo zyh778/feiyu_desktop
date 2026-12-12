@@ -7,8 +7,22 @@ import { autostartDesktopEntry } from './app-settings.mjs';
 
 const MARKER = 'X-Dafeiyu-Autostart=true';
 
+/** 外部脚本不能直接由系统解释器从 app.asar 中执行，优先解析到 app.asar.unpacked。 */
+function resolveUnpacked(filePath) {
+  const unpacked = filePath.replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
+  return unpacked !== filePath && existsSync(unpacked) ? unpacked : filePath;
+}
+
 /** Windows 使用启动文件夹快捷方式，Linux 继续使用 XDG desktop 文件。 */
-export function createAutostart({ root, platform = process.platform, env = process.env, home = homedir(), run = execFileSync }) {
+export function createAutostart({
+  root,
+  platform = process.platform,
+  env = process.env,
+  home = homedir(),
+  run = execFileSync,
+  packaged = false,
+  execPath = process.execPath,
+}) {
   const available = platform === 'win32' || platform === 'linux';
   const file = platform === 'win32'
     ? path.win32.join(env.APPDATA || path.win32.join(home, 'AppData', 'Roaming'), 'Microsoft/Windows/Start Menu/Programs/Startup/dafeiyu.lnk')
@@ -36,12 +50,18 @@ export function createAutostart({ root, platform = process.platform, env = proce
     mkdirSync(path.dirname(file), { recursive: true });
     if (platform === 'win32') {
       const powershell = path.win32.join(env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
-      run(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-        path.join(root, 'desktop/windows-shortcut.ps1'), '-ShortcutPath', file, '-ProjectRoot', root, '-Autostart'],
-      { windowsHide: true, timeout: 10000, stdio: 'pipe' });
+      const script = resolveUnpacked(path.join(root, 'desktop/windows-shortcut.ps1'));
+      const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+        script, '-ShortcutPath', file, '-ProjectRoot', root];
+      if (packaged && execPath) args.push('-ExecutablePath', execPath);
+      args.push('-Autostart');
+      run(powershell, args, { windowsHide: true, timeout: 10000, stdio: 'pipe' });
     } else {
       const installed = path.posix.join(home, '.local/bin/dafeiyu');
-      writeFileSync(file, autostartDesktopEntry(existsSync(installed) ? installed : path.join(root, 'dafeiyu')), { mode: 0o644 });
+      const target = packaged && execPath
+        ? execPath
+        : existsSync(installed) ? installed : path.join(root, 'dafeiyu');
+      writeFileSync(file, autostartDesktopEntry(target), { mode: 0o644 });
     }
     return true;
   }

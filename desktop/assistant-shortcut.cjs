@@ -6,11 +6,12 @@ function normalizeAssistantShortcut(value, platform = process.platform) {
   if (typeof value !== 'string' || value.length > 100) throw new Error('快捷键必须是有效的组合键文本');
   if (!value.trim()) return '';
   const aliases = { ctrl: 'Control', control: 'Control', alt: 'Alt', option: 'Alt', shift: 'Shift',
+    win: platform === 'darwin' ? 'Command' : 'Super',
     cmd: platform === 'darwin' ? 'Command' : 'Super', command: platform === 'darwin' ? 'Command' : 'Super',
     meta: platform === 'darwin' ? 'Command' : 'Super', super: platform === 'darwin' ? 'Command' : 'Super',
     commandorcontrol: platform === 'darwin' ? 'Command' : 'Control', cmdorctrl: platform === 'darwin' ? 'Command' : 'Control' };
   const keys = { space: 'Space', '空格': 'Space', enter: 'Return', return: 'Return', '回车': 'Return', tab: 'Tab', escape: 'Escape', esc: 'Escape',
-    up: 'Up', down: 'Down', left: 'Left', right: 'Right', home: 'Home', end: 'End', pageup: 'PageUp', pagedown: 'PageDown', insert: 'Insert', delete: 'Delete', plus: 'Plus', '+': 'Plus' };
+    up: 'Up', down: 'Down', left: 'Left', right: 'Right', home: 'Home', end: 'End', pageup: 'PageUp', '上翻页': 'PageUp', pagedown: 'PageDown', '下翻页': 'PageDown', insert: 'Insert', delete: 'Delete', plus: 'Plus', '+': 'Plus' };
   const parts = value.split('+').map(part => part.trim().toLowerCase());
   const rawKey = parts.pop();
   const key = keys[rawKey] || (/^[a-z0-9]$|^f(?:[1-9]|1[0-9]|2[0-4])$/.test(rawKey || '') ? rawKey.toUpperCase() : '');

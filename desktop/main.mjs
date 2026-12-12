@@ -21,6 +21,7 @@ import {
 } from './app-settings.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const VERSION = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 const DATA = desktopDataDir();
 // 打包后的宿主直接复用自身 Electron；源码启动仍使用项目内的独立运行时。
 const PACKAGED_ELECTRON = Boolean(process.versions.electron && process.env.ELECTRON_RUN_AS_NODE !== '1');
@@ -33,7 +34,7 @@ const USER = path.join(DATA, 'dsh-pet');
 const INSTANCE = path.join(DATA, 'instance.json');
 const AI_SETTINGS = path.join(DATA, 'ai-settings.json');
 const APP_SETTINGS = path.join(DATA, 'preferences.json');
-const autostart = createAutostart({ root: ROOT });
+const autostart = createAutostart({ root: ROOT, packaged: PACKAGED_ELECTRON, execPath: process.execPath });
 
 /** 快捷问答四种模式的系统提示词（预设参考 cherry-studio 快捷助手的翻译/总结/解释）。 */
 const ASSISTANT_PROMPTS = {
@@ -242,7 +243,7 @@ async function main() {
     const ai = publicAiSettings(readAiSettings());
     return {
       name: 'dafeiyu-desktop',
-      version: '1.3.1',
+      version: VERSION,
       port,
       actions: assets.length,
       ai: { ...llm.status, ...ai },

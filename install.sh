@@ -5,6 +5,11 @@ DAFEIYU_SOURCE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 DAFEIYU_INSTALL="${XDG_DATA_HOME:-$HOME/.local/share}/dafeiyu-desktop"
 DAFEIYU_APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 DAFEIYU_ICONS="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
+# 安装前确认随包 Electron 和构建产物已就绪，与 Windows 安装脚本保持一致。
+if [ ! -x "$DAFEIYU_SOURCE/runtime/electron/electron" ] || [ ! -f "$DAFEIYU_SOURCE/lib/desktop.js" ]; then
+    printf '缺少 Electron 运行时或构建产物，请先在源码目录运行 npm ci && npm run setup。\n' >&2
+    exit 1
+fi
 # 同名入口若不是本软件创建的链接，停止安装，避免覆盖用户其他程序。
 if [ -e "$HOME/.local/bin/dafeiyu" ] || [ -L "$HOME/.local/bin/dafeiyu" ]; then
     if [ "$(readlink -f -- "$HOME/.local/bin/dafeiyu")" != "$DAFEIYU_INSTALL/dafeiyu" ]; then
@@ -14,8 +19,15 @@ if [ -e "$HOME/.local/bin/dafeiyu" ] || [ -L "$HOME/.local/bin/dafeiyu" ]; then
 fi
 mkdir -p "$DAFEIYU_INSTALL" "$DAFEIYU_APPS" "$DAFEIYU_ICONS" "$HOME/.local/bin"
 if [ "$DAFEIYU_SOURCE" != "$DAFEIYU_INSTALL" ]; then
-    cp -a "$DAFEIYU_SOURCE/." "$DAFEIYU_INSTALL/"
+    # 仅同步运行所需目录和文件，避免把 .git、dist、.cache 等开发产物复制进用户目录。
+    for item in assets desktop lib runtime node_modules dafeiyu install.sh LICENSE README.md package.json; do
+        if [ -e "$DAFEIYU_SOURCE/$item" ]; then
+            rm -rf "${DAFEIYU_INSTALL:?}/$item"
+            cp -a "$DAFEIYU_SOURCE/$item" "$DAFEIYU_INSTALL/"
+        fi
+    done
 fi
+chmod +x "$DAFEIYU_INSTALL/dafeiyu" "$DAFEIYU_INSTALL/runtime/electron-helper/tray-appindicator.py"
 ln -sfn "$DAFEIYU_INSTALL/dafeiyu" "$HOME/.local/bin/dafeiyu"
 cp "$DAFEIYU_INSTALL/assets/logo.png" "$DAFEIYU_ICONS/dafeiyu.png"
 cat > "$DAFEIYU_APPS/dafeiyu.desktop" <<EOF

@@ -47,12 +47,12 @@ export function captureShortcut(event, platform = 'win32') {
   return { state: 'captured', shortcut: [...modifiers, main].join('+') };
 }
 
-/** 把 Electron 规范文本显示成设置页更容易理解的中文标签。 */
-export function displayShortcut(value) {
+/** 把 Electron 规范文本显示成设置页更容易理解的平台标签。 */
+export function displayShortcut(value, platform = 'win32') {
   return String(value || '')
     .replaceAll('Control', 'Ctrl')
     .replaceAll('Command', 'Cmd')
-    .replaceAll('Super', 'Win')
+    .replaceAll('Super', platform === 'linux' ? 'Super' : 'Win')
     .replaceAll('Space', '空格')
     .replaceAll('Return', '回车')
     .replaceAll('Escape', 'Esc')

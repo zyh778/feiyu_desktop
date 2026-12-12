@@ -21,7 +21,7 @@ export function autostartDesktopEntry(execPath) {
     '[Desktop Entry]',
     'Type=Application',
     'Name=大肥鱼',
-    'Comment=登录 Ubuntu 后自动启动大肥鱼桌宠',
+    'Comment=登录桌面后自动启动大肥鱼桌宠',
     `Exec="${escaped}" --autostart`,
     'Icon=dafeiyu',
     'Terminal=false',

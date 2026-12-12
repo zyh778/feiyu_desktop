@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$ShortcutPath,
     [Parameter(Mandatory = $true)][string]$ProjectRoot,
+    [string]$ExecutablePath,
     [switch]$Autostart
 )
 
@@ -14,11 +15,17 @@ $shortcut = $shell.CreateShortcut($ShortcutPath)
 if ((Test-Path -LiteralPath $ShortcutPath) -and $shortcut.Description -ne $shortcutMarker) {
     throw "A different shortcut already exists: $ShortcutPath"
 }
-$launcherPath = Join-Path $ProjectRoot 'desktop\windows-launch.ps1'
-$shortcut.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$shortcut.Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $launcherPath + '"'
-if ($Autostart) { $shortcut.Arguments += ' --autostart' }
-else { $shortcut.Arguments += ' --settings' }
-$shortcut.WorkingDirectory = $ProjectRoot
+if ($ExecutablePath) {
+    $shortcut.TargetPath = $ExecutablePath
+    $shortcut.Arguments = if ($Autostart) { '--autostart' } else { '--settings' }
+    $shortcut.WorkingDirectory = Split-Path -Parent $ExecutablePath
+} else {
+    $launcherPath = Join-Path $ProjectRoot 'desktop\windows-launch.ps1'
+    $shortcut.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $shortcut.Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $launcherPath + '"'
+    if ($Autostart) { $shortcut.Arguments += ' --autostart' }
+    else { $shortcut.Arguments += ' --settings' }
+    $shortcut.WorkingDirectory = $ProjectRoot
+}
 $shortcut.Description = $shortcutMarker
 $shortcut.Save()

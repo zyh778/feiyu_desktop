@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { downloadArtifact } from '@electron/get';
 import extract from '@electron-internal/extract-zip';
 
@@ -19,11 +19,90 @@ const MIRROR = process.env.DSH_PET_ELECTRON_MIRROR || 'https://npmmirror.com/mir
 const CACHE = path.join(ROOT, '.cache', 'packaging');
 const DIST = path.join(ROOT, 'dist');
 const APP_FILES = ['assets', 'desktop', 'lib', 'runtime/electron-helper', 'LICENSE', 'README.md'];
-const PACKAGE_DEPENDENCIES = ['@electron-internal', '@electron', 'debug', 'env-paths', 'graceful-fs', 'progress', 'semver', 'sumchecker', 'undici', 'ms', 'koffi'];
+const PACKAGE_DEPENDENCIES = ['@electron-internal', '@electron', 'debug', 'env-paths', 'graceful-fs', 'progress', 'semver', 'sumchecker', 'undici', 'ms'];
+const KOFFI_JS_FILES = [
+  'package.json', 'LICENSE.txt', 'index.cjs', 'index.js', 'indirect.cjs', 'indirect.js',
+  'src/koffi/index.cjs', 'src/koffi/index.js', 'src/koffi/indirect.cjs', 'src/koffi/indirect.js', 'src/koffi/src/static.cjs',
+];
+// 外部进程（Linux Python 托盘脚本与图标、Windows 自启快捷方式脚本）需解包到 app.asar.unpacked。
+export const ASAR_UNPACK_PATTERN = '{tray-appindicator.py,tray-icon.png,windows-shortcut.ps1}';
+const KOFFI_VERSION = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).dependencies?.koffi?.replace(/^[^\d]*/, '') || '3.3.3';
+const NPM_REGISTRIES = [
+  process.env.DAFEIYU_NPM_REGISTRY || process.env.npm_config_registry || 'https://registry.npmmirror.com',
+  'https://registry.npmjs.org',
+];
 
 /** 返回当前平台 Electron 压缩包解压后的可执行文件名。 */
 function electronExecutable(platform) {
   return platform === 'win32' ? 'electron.exe' : 'electron';
+}
+
+/** 只复制 koffi 运行期 JS 入口（跳过 C++ 源码），原生 .node 按目标平台单独放置。 */
+export function copyKoffiJs(sourceRoot, destinationDir) {
+  const koffiSource = path.join(sourceRoot, 'node_modules', 'koffi');
+  if (!existsSync(koffiSource)) return false;
+  for (const relative of KOFFI_JS_FILES) {
+    const source = path.join(koffiSource, relative);
+    if (!existsSync(source)) continue;
+    const target = path.join(destinationDir, relative);
+    mkdirSync(path.dirname(target), { recursive: true });
+    cpSync(source, target);
+  }
+  return true;
+}
+
+/** 从 .tar.gz 压缩包中提取指定路径的单个文件，跨平台不依赖外部 tar 工具。 */
+export function extractTarEntry(tgzBuffer, targetSuffix) {
+  const tar = gunzipSync(tgzBuffer);
+  let offset = 0;
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512);
+    if (header.every(byte => byte === 0)) break;
+    const name = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
+    const prefix = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
+    const fullName = prefix ? `${prefix}/${name}` : name;
+    const sizeText = header.subarray(124, 136).toString('utf8').replace(/\0.*$/, '').trim();
+    const size = parseInt(sizeText || '0', 8) || 0;
+    const bodyStart = offset + 512;
+    if (fullName === targetSuffix || fullName.endsWith('/' + targetSuffix)) {
+      return Buffer.from(tar.subarray(bodyStart, bodyStart + size));
+    }
+    offset = bodyStart + Math.ceil(size / 512) * 512;
+  }
+  return null;
+}
+
+/** 为 Linux .deb 准备原生 koffi.node，放入 resources/koffi/linux_x64 供 X11 指针和隐藏 Dock 使用。 */
+async function ensureLinuxKoffiNative(installRoot) {
+  const target = path.join(installRoot, 'resources', 'koffi', 'linux_x64', 'koffi.node');
+  const localAddon = path.join(ROOT, 'node_modules', '@koromix', 'koffi-linux-x64', 'linux_x64', 'koffi.node');
+  if (existsSync(localAddon)) {
+    mkdirSync(path.dirname(target), { recursive: true });
+    cpSync(localAddon, target);
+    return target;
+  }
+  const cached = path.join(CACHE, `koffi-linux-x64-${KOFFI_VERSION}`, 'koffi.node');
+  if (existsSync(cached)) {
+    mkdirSync(path.dirname(target), { recursive: true });
+    cpSync(cached, target);
+    return target;
+  }
+  for (const registry of new Set(NPM_REGISTRIES)) {
+    const url = `${registry.replace(/\/+$/, '')}/@koromix/koffi-linux-x64/-/koffi-linux-x64-${KOFFI_VERSION}.tgz`;
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
+      if (!response.ok) continue;
+      const addon = extractTarEntry(Buffer.from(await response.arrayBuffer()), 'linux_x64/koffi.node');
+      if (!addon) continue;
+      mkdirSync(path.dirname(cached), { recursive: true });
+      writeFileSync(cached, addon);
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, addon);
+      return target;
+    } catch {}
+  }
+  console.warn('[package] 未能获取 Linux koffi 原生模块，DEB 中的 X11 指针和隐藏 Dock 将在运行时降级。');
+  return null;
 }
 
 /** 读取产物内应用根目录，确保不会把源码中的私密配置复制进去。 */
@@ -35,13 +114,12 @@ function copyApplication(appRoot, { includeKoffi }) {
   }
   const nodeModules = path.join(appRoot, 'node_modules');
   for (const name of PACKAGE_DEPENDENCIES) {
-    // koffi 只服务 Linux/X11，原生二进制不能直接放进 asar；没有它时自动走 Electron 光标降级。
-    if (name === 'koffi') continue;
     const source = path.join(ROOT, 'node_modules', name);
     if (existsSync(source)) cpSync(source, path.join(nodeModules, name), { recursive: true });
   }
-  // Linux 包不携带 Windows 的 koffi 原生二进制；X11 辅助通道会在不可用时降级。
-  if (!includeKoffi) rmSync(path.join(nodeModules, '@koromix'), { recursive: true, force: true });
+  // 只有 Linux/X11 使用 koffi，Windows 无需携带其 JS 包装或原生二进制。
+  if (includeKoffi) copyKoffiJs(ROOT, path.join(nodeModules, 'koffi'));
+  rmSync(path.join(nodeModules, '@koromix'), { recursive: true, force: true });
   writeFileSync(path.join(appRoot, 'package.json'), JSON.stringify({
     name: 'dafeiyu-desktop', version: VERSION, private: true, type: 'module', main: 'main.cjs',
   }, null, 2) + '\n');
@@ -57,11 +135,11 @@ function copyApplication(appRoot, { includeKoffi }) {
   ].join('\n'));
 }
 
-/** 使用 Electron 标准 app.asar 布局，避免发行版回退到 default_app.asar。 */
+/** 使用 Electron 标准 app.asar 布局，并解包需由外部进程访问的脚本和托盘图标。 */
 function packApplication(appRoot, output) {
   const asarCli = path.join(ROOT, 'node_modules', '@electron', 'asar', 'bin', 'asar.js');
   if (!existsSync(asarCli)) throw new Error('缺少 @electron/asar，请先执行 npm install');
-  execFileSync(process.execPath, [asarCli, 'pack', appRoot, output], { stdio: 'inherit' });
+  execFileSync(process.execPath, [asarCli, 'pack', appRoot, output, '--unpack', ASAR_UNPACK_PATTERN], { stdio: 'inherit' });
   rmSync(appRoot, { recursive: true, force: true });
 }
 
@@ -119,7 +197,7 @@ function writePortableReadme(directory, platform) {
 }
 
 /** 为 Debian 控制文件计算安装大小（KB），并生成最小可安装元数据。 */
-function writeDebianControl(controlRoot, installedRoot) {
+export function writeDebianControl(controlRoot, installedRoot) {
   const bytes = walkSize(installedRoot);
   mkdirSync(controlRoot, { recursive: true });
   writeFileSync(path.join(controlRoot, 'control'), [
@@ -131,6 +209,7 @@ function writeDebianControl(controlRoot, installedRoot) {
     'Maintainer: PC2005-cloud <noreply@github.com>',
     `Installed-Size: ${Math.ceil(bytes / 1024)}`,
     'Depends: libgtk-3-0, libnss3, libasound2, libgbm1, libxss1, libxtst6, libdrm2, libnotify4, libx11-xcb1',
+    'Recommends: python3, python3-gi, gir1.2-ayatanaappindicator3-0.1',
     'Description: Dafeiyu desktop pet',
     ' Independent transparent desktop pet with configurable AI assistant.',
     '',
@@ -148,48 +227,67 @@ function walkSize(directory) {
   return total;
 }
 
-/** 写入 POSIX tar 头，跨 Windows 生成 Debian 所需的 Unix 权限位。 */
-function tarHeader(name, size, mode, type) {
+/** 写入 POSIX USTAR tar 头，跨 Windows 生成 Debian 所需的 Unix 权限位、长路径与符号链接。 */
+export function tarHeader(name, size, mode, type, linkname = '') {
   const header = Buffer.alloc(512);
   const text = (offset, length, value) => header.write(String(value).slice(0, length - 1), offset, length, 'utf8');
-  text(0, 100, name);text(100, 8, mode.toString(8).padStart(7, '0'));text(108, 8, '0');text(116, 8, '0');
+  let entryName = String(name);
+  let prefix = '';
+  if (Buffer.byteLength(entryName) > 99) {
+    const split = entryName.lastIndexOf('/', 154);
+    if (split > 0 && Buffer.byteLength(entryName.slice(split + 1)) <= 99) {
+      prefix = entryName.slice(0, split);
+      entryName = entryName.slice(split + 1);
+    } else {
+      throw new Error(`tar 路径过长，超出 USTAR 上限：${entryName}`);
+    }
+  }
+  text(0, 100, entryName);text(100, 8, mode.toString(8).padStart(7, '0'));text(108, 8, '0');text(116, 8, '0');
   text(124, 12, size.toString(8).padStart(11, '0'));text(136, 12, '0');
-  header.fill(0x20, 148, 156);header[156] = type === 'directory' ? 53 : 48;
+  header.fill(0x20, 148, 156);
+  header[156] = type === 'directory' ? 53 : type === 'symlink' ? 50 : 48;
+  if (linkname) text(157, 100, linkname);
   text(257, 6, 'ustar');text(263, 2, '00');
+  if (prefix) text(345, 155, prefix);
   let checksum = 0;for (const byte of header) checksum += byte;
   text(148, 8, checksum.toString(8).padStart(6, '0') + ' ');
   return header;
 }
 
-/** 递归写入 gzip tar；mode=644 的 data 包由 Debian postinst 设置关键执行位。 */
-function tarGzip(source, output, mode = '644', entries = readdirSync(source)) {
+/** 递归写入 gzip tar；支持按路径设置 Unix 权限位和追加符号链接条目。 */
+export function tarGzip(source, output, options = {}) {
+  const { defaultMode = 0o644, modeFor, entries = readdirSync(source), symlinks = [] } = typeof options === 'string'
+    ? { defaultMode: parseInt(options, 8) }
+    : options;
   const chunks = [];
   const append = (relative) => {
     const current = path.join(source, relative);
     const stat = statSync(current);
-    const name = relative.replaceAll(path.sep, '/') + (stat.isDirectory() ? '/' : '');
+    const normalized = relative.replaceAll(path.sep, '/');
+    const name = normalized + (stat.isDirectory() ? '/' : '');
     if (stat.isDirectory()) {
       chunks.push(tarHeader(name, 0, 0o755, 'directory'));
       for (const entry of readdirSync(current)) append(path.join(relative, entry));
       return;
     }
     const data = readFileSync(current);
-    const fileMode = path.basename(current) === 'postinst' ? 0o755 : parseInt(mode, 8);
+    const fileMode = modeFor ? modeFor(normalized) : (path.basename(current) === 'postinst' ? 0o755 : defaultMode);
     chunks.push(tarHeader(name, data.length, fileMode, 'file'), data);
     const padding = (512 - (data.length % 512)) % 512;
     if (padding) chunks.push(Buffer.alloc(padding));
   };
   for (const entry of entries) append(entry);
+  for (const link of symlinks) chunks.push(tarHeader(link.name, 0, 0o777, 'symlink', link.target));
   chunks.push(Buffer.alloc(1024));
   writeFileSync(output, gzipSync(Buffer.concat(chunks), { mtime: 0 }));
 }
 
-/** 写入 ar 归档，Debian 包格式只需要三个成员和固定的 60 字节头。 */
-function writeAr(output, members) {
+/** 写入符合 Debian deb(5) 规范的 ar 归档，包含三个成员和固定 60 字节头。 */
+export function writeAr(output, members) {
   const chunks = [Buffer.from('!<arch>\n')];
   for (const member of members) {
     const data = readFileSync(member.path);
-    const name = `${member.name}/`.padEnd(16, ' ');
+    const name = member.name.padEnd(16, ' ');
     const header = `${name}${String(Math.floor(Date.now() / 1000)).padEnd(12, ' ')}${'0'.padEnd(6, ' ')}${'0'.padEnd(6, ' ')}${'100644'.padEnd(8, ' ')}${String(data.length).padEnd(10, ' ')}\x60\n`;
     chunks.push(Buffer.from(header));
     chunks.push(data);
@@ -198,7 +296,7 @@ function writeAr(output, members) {
   writeFileSync(output, Buffer.concat(chunks));
 }
 
-/** 组装标准 amd64 Debian 包和桌面菜单入口。 */
+/** 组装标准 amd64 Debian 包、/usr/bin/dafeiyu 入口和桌面菜单。 */
 async function buildDeb() {
   const runtime = await ensureElectron('linux');
   const stage = path.join(CACHE, 'stage-deb');
@@ -206,9 +304,11 @@ async function buildDeb() {
   const installRoot = path.join(stage, 'usr', 'lib', 'dafeiyu-desktop');
   const appRoot = path.join(installRoot, 'resources', 'app');
   createRuntime(runtime, installRoot, 'linux');
-  copyApplication(appRoot, { includeKoffi: false });
+  copyApplication(appRoot, { includeKoffi: true });
   packApplication(appRoot, path.join(installRoot, 'resources', 'app.asar'));
+  await ensureLinuxKoffiNative(installRoot);
   chmodSync(path.join(installRoot, 'dafeiyu'), 0o755);
+  mkdirSync(path.join(stage, 'usr', 'bin'), { recursive: true });
   const desktopDir = path.join(stage, 'usr', 'share', 'applications');
   const iconDir = path.join(stage, 'usr', 'share', 'icons', 'hicolor', '256x256', 'apps');
   mkdirSync(desktopDir, { recursive: true });mkdirSync(iconDir, { recursive: true });
@@ -221,19 +321,32 @@ async function buildDeb() {
   const controlRoot = path.join(stage, 'control');
   const dataRoot = path.join(stage, 'data');
   writeDebianControl(controlRoot, path.join(stage, 'usr'));
-  // Windows 生成 tar 时无法保留 Unix 执行位，安装后由 postinst 还原关键程序权限。
+  // 安装后还原关键二进制执行位及 chrome-sandbox setuid 位。
   writeFileSync(path.join(controlRoot, 'postinst'), [
     '#!/bin/sh', 'set -e',
     'chmod 0755 /usr/lib/dafeiyu-desktop/dafeiyu /usr/lib/dafeiyu-desktop/chrome_crashpad_handler',
+    'if [ -f /usr/lib/dafeiyu-desktop/resources/app.asar.unpacked/runtime/electron-helper/tray-appindicator.py ]; then chmod 0755 /usr/lib/dafeiyu-desktop/resources/app.asar.unpacked/runtime/electron-helper/tray-appindicator.py; fi',
     'chmod 4755 /usr/lib/dafeiyu-desktop/chrome-sandbox',
     'exit 0', '',
   ].join('\n'));
   mkdirSync(dataRoot, { recursive: true });
   const controlTar = path.join(CACHE, 'control.tar.gz');
   const dataTar = path.join(CACHE, 'data.tar.gz');
-  tarGzip(controlRoot, controlTar, '755');
+  tarGzip(controlRoot, controlTar, {
+    modeFor: name => name === 'postinst' ? 0o755 : 0o644,
+  });
+  const executableSuffixes = [
+    'usr/lib/dafeiyu-desktop/dafeiyu',
+    'usr/lib/dafeiyu-desktop/chrome_crashpad_handler',
+    'usr/lib/dafeiyu-desktop/chrome-sandbox',
+    '/tray-appindicator.py',
+  ];
   // data 归档保留 usr/ 前缀，安装位置必须与菜单和 postinst 中的绝对路径一致。
-  tarGzip(stage, dataTar, '644', ['usr']);
+  tarGzip(stage, dataTar, {
+    entries: ['usr'],
+    modeFor: name => executableSuffixes.some(suffix => name === suffix || name.endsWith(suffix)) ? 0o755 : 0o644,
+    symlinks: [{ name: 'usr/bin/dafeiyu', target: '../lib/dafeiyu-desktop/dafeiyu' }],
+  });
   mkdirSync(DIST, { recursive: true });
   const output = path.join(DIST, `dafeiyu-desktop_${VERSION}_amd64.deb`);
   writeAr(output, [
@@ -259,7 +372,7 @@ async function buildWindows() {
   mkdirSync(stage, { recursive: true });
   createRuntime(runtime, stage, 'win32');
   const appRoot = path.join(stage, 'resources', 'app');
-  copyApplication(appRoot, { includeKoffi: true });
+  copyApplication(appRoot, { includeKoffi: false });
   packApplication(appRoot, path.join(stage, 'resources', 'app.asar'));
   writePortableReadme(stage, 'win32');
   const zip = path.join(DIST, `dafeiyu-desktop_${VERSION}_win-x64-portable.zip`);
@@ -279,4 +392,6 @@ async function main() {
   console.log(JSON.stringify({ version: VERSION, outputs }, null, 2));
 }
 
-main().catch(error => { console.error(`[package] ${error.stack || error.message}`); process.exit(1); });
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch(error => { console.error(`[package] ${error.stack || error.message}`); process.exit(1); });
+}
