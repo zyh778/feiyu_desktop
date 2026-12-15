@@ -1,0 +1,59 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/dafeiyu-core",
+  "crates/dafeiyu-ai",
+  "crates/dafeiyu-video",
+  "crates/dafeiyu-render",
+  "crates/dafeiyu-platform",
+  "crates/dafeiyu-server",
+  "crates/dafeiyu-app",
+]
+
+[workspace.package]
+version = "2.0.0-alpha.1"
+edition = "2021"
+license = "MIT"
+authors = ["dafeiyu-desktop contributors"]
+
+[workspace.dependencies]
+anyhow = "1"
+axum = "0.8"
+cosmic-text = "0.19"
+crossbeam-channel = "0.5"
+dirs = "6"
+futures-util = "0.3"
+global-hotkey = "0.11"
+image = { version = "0.25", default-features = false, features = ["png"] }
+jsonc-parser = { version = "0.27", features = ["serde"] }
+mime_guess = "2"
+muda = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+rust-embed = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tao = "0.38"
+thiserror = "2"
+tiny-skia = "0.12"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tray-icon = "0.28"
+url = "2"
+webm-iterable = "0.7"
+wry = "0.58"
+yuv = "0.8"
+
+dafeiyu-core = { path = "crates/dafeiyu-core" }
+dafeiyu-ai = { path = "crates/dafeiyu-ai" }
+dafeiyu-video = { path = "crates/dafeiyu-video" }
+dafeiyu-render = { path = "crates/dafeiyu-render" }
+dafeiyu-platform = { path = "crates/dafeiyu-platform" }
+dafeiyu-server = { path = "crates/dafeiyu-server" }
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
+

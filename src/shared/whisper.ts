@@ -57,7 +57,7 @@ export const MEME_BUBBLE_CLASS = 'has-img';
  * 尺寸取宠物宽度变量：浏览器用 --dsh-pet-size、桌面用 --pet-size（既有差异），
  * 这里用 CSS 变量回退同时兼容两者，调用方无需传尺寸。 */
 export const MEME_BUBBLE_CSS = [
-  '.pet-bub-img{display:block;width:calc(var(--dsh-pet-size,var(--pet-size,462px))*0.34);height:auto;',
+  '.pet-bub-img{display:block;width:calc(var(--dsh-pet-size,var(--pet-size,462px))*0.40);height:auto;',
   'border-radius:calc(var(--dsh-pet-size,var(--pet-size,462px))*0.026);',
   'margin:0 auto calc(var(--dsh-pet-size,var(--pet-size,462px))*0.017);object-fit:cover;',
   'pointer-events:none;user-select:none}',

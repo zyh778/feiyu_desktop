@@ -1,0 +1,14 @@
+[package]
+name = "dafeiyu-video"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+crossbeam-channel.workspace = true
+filmcraft-vp9 = "0.9"
+thiserror.workspace = true
+tracing.workspace = true
+webm-iterable.workspace = true
+yuv.workspace = true

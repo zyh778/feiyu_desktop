@@ -3,5 +3,7 @@ lib/
 dist/
 .cache/
 .serena/
+.spec-workflow/
 runtime/electron/
 runtime/electron-helper/shared-core.js
+/target/
