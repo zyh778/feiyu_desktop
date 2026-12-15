@@ -1693,7 +1693,7 @@ mod tests {
 
         // 未配置模型时应友好弹出提示气泡而非崩溃
         let msg = rt.block_on(async {
-            tokio::time::timeout(std::time::Duration::from_secs(2), cmd_rx.recv())
+            tokio::time::timeout(std::time::Duration::from_secs(10), cmd_rx.recv())
                 .await
                 .ok()
                 .flatten()

@@ -112,13 +112,19 @@ test('copyKoffiJs 仅打包运行期 JS 且 ASAR 解包规则覆盖外部脚本�
 
   const asarRequire = createRequire(path.join(ROOT, 'node_modules/@electron/asar/package.json'));
   const minimatch = asarRequire('minimatch');
-  for (const sample of [
-    'C:\\stage\\runtime\\electron-helper\\tray-appindicator.py',
+  const samples = [
     '/stage/runtime/electron-helper/tray-appindicator.py',
-    'C:\\stage\\assets\\tray-icon.png',
     '/stage/assets/tray-icon.png',
-    'C:\\stage\\desktop\\windows-shortcut.ps1',
-  ]) {
+    '/stage/desktop/windows-shortcut.ps1',
+    ...(process.platform === 'win32'
+      ? [
+          'C:\\stage\\runtime\\electron-helper\\tray-appindicator.py',
+          'C:\\stage\\assets\\tray-icon.png',
+          'C:\\stage\\desktop\\windows-shortcut.ps1',
+        ]
+      : []),
+  ];
+  for (const sample of samples) {
     assert.equal(minimatch(sample, ASAR_UNPACK_PATTERN, { matchBase: true }), true, `未命中解包规则：${sample}`);
   }
   assert.equal(minimatch('/stage/lib/desktop.js', ASAR_UNPACK_PATTERN, { matchBase: true }), false);

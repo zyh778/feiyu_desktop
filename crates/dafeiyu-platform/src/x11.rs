@@ -4,7 +4,8 @@ use anyhow::{anyhow, Result};
 use x11rb::connection::Connection;
 use x11rb::protocol::shape::{self, SK, SO};
 use x11rb::protocol::xproto::{
-    AtomEnum, ConnectionExt, CreateGCAux, ImageFormat, PropMode, Rectangle, Window,
+    AtomEnum, ClipOrdering, ConnectionExt, CreateGCAux, ImageFormat, KeyButMask, PropMode,
+    Rectangle, Window,
 };
 use x11rb::rust_connection::RustConnection;
 
@@ -25,12 +26,11 @@ impl X11Helper {
     /// 穿透期间实时读取 X11 屏幕鼠标位置与左右键掩码。
     pub fn cursor_sample(&self) -> Option<PointerSample> {
         let reply = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
-        let mask = u16::from(reply.mask);
         Some(PointerSample {
             x: reply.root_x as i32,
             y: reply.root_y as i32,
-            left_down: (mask & 0x0100) != 0,
-            right_down: (mask & 0x0400) != 0,
+            left_down: reply.mask.contains(KeyButMask::BUTTON1),
+            right_down: reply.mask.contains(KeyButMask::BUTTON3),
         })
     }
 
@@ -70,7 +70,16 @@ impl X11Helper {
                 height,
             }]
         };
-        shape::rectangles(&self.conn, SO::SET, SK::INPUT, 0, window, 0, 0, &rects)?;
+        shape::rectangles(
+            &self.conn,
+            SO::SET,
+            SK::INPUT,
+            ClipOrdering::UNSORTED,
+            window,
+            0,
+            0,
+            &rects,
+        )?;
         self.conn.flush()?;
         Ok(())
     }
