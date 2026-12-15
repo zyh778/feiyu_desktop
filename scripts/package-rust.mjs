@@ -1,6 +1,6 @@
 /**
  * Rust 混合架构跨平台发行打包脚本：
- * - Windows x64 便携目录 + ZIP（dafeiyu.exe + WebView2Loader.dll + assets/，零 Electron）
+ * - Windows x64 便携目录 + ZIP（dafeiyu.exe + 可选 WebView2Loader.dll + assets/，零 Electron）
  * - Linux amd64 Debian .deb（/usr/lib/dafeiyu-desktop/dafeiyu + assets/ + /usr/bin/dafeiyu 软链，零 Electron/koffi/Python）
  */
 import { execFileSync } from 'node:child_process';
@@ -66,14 +66,17 @@ export function buildRustWindows({
   createZip = true,
 } = {}) {
   if (!existsSync(binaryPath)) throw new Error(`缺少 Windows Rust 可执行文件：${binaryPath}`);
-  if (!existsSync(loaderDllPath)) throw new Error(`缺少 WebView2Loader.dll：${loaderDllPath}`);
 
   const stage = path.join(outDir, `dafeiyu-rust-${version}-win-x64`);
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(stage, { recursive: true });
 
   cpSync(binaryPath, path.join(stage, 'dafeiyu.exe'));
-  cpSync(loaderDllPath, path.join(stage, 'WebView2Loader.dll'));
+  // MSVC 构建默认静态链接 WebView2LoaderStatic.lib，仅在 GNU/动态链接产物存在时随包附带 DLL
+  const hasLoaderDll = Boolean(loaderDllPath && existsSync(loaderDllPath));
+  if (hasLoaderDll) {
+    cpSync(loaderDllPath, path.join(stage, 'WebView2Loader.dll'));
+  }
   cpSync(path.join(rootDir, 'assets'), path.join(stage, 'assets'), { recursive: true });
   for (const doc of ['LICENSE', 'README.md']) {
     const src = path.join(rootDir, doc);

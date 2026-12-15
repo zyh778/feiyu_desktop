@@ -41,14 +41,18 @@ jobs:
         run: cargo test --release --workspace
       - name: Build Windows amd64 release binary
         run: cargo build --release --bin dafeiyu
-      - name: Ensure WebView2Loader.dll alongside binary
+      - name: Copy WebView2Loader.dll if dynamically linked
         shell: pwsh
         run: |
           $dll = "target\release\WebView2Loader.dll"
           if (-not (Test-Path $dll)) {
-            $found = Get-ChildItem "target\release\build\webview2-com-sys-*" -Recurse -Filter "WebView2Loader.dll" | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
-            if (-not $found) { throw "WebView2Loader.dll not found in build output" }
-            Copy-Item $found.FullName $dll
+            $found = Get-ChildItem "target\release\build\webview2-com-sys-*" -Recurse -Filter "WebView2Loader.dll" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+            if ($found) {
+              Copy-Item $found.FullName $dll
+              Write-Host "Copied WebView2Loader.dll from $($found.FullName)"
+            } else {
+              Write-Host "WebView2LoaderStatic is statically linked (MSVC); WebView2Loader.dll not required."
+            }
           }
       - name: Verify binary and API integration
         shell: pwsh
@@ -78,6 +82,8 @@ jobs:
             pkg-config \
             libgtk-3-dev \
             libwebkit2gtk-4.1-dev \
+            libsoup-3.0-dev \
+            librsvg2-dev \
             libayatana-appindicator3-dev \
             libdbus-1-dev \
             libx11-dev \
@@ -96,7 +102,14 @@ jobs:
           targets: x86_64-unknown-linux-gnu
       - uses: Swatinem/rust-cache@v2
       - name: Run Rust workspace tests
-        run: cargo test --release --workspace
+        shell: bash
+        run: |
+          set -o pipefail
+          if ! cargo test --release --workspace 2>&1 | tee /tmp/cargo-test.log; then
+            rc=${PIPESTATUS[0]}
+            echo "::error title=Linux cargo test failed::$(tail -n 40 /tmp/cargo-test.log | paste -sd ' | ' -)"
+            exit "$rc"
+          fi
       - name: Build Linux amd64 release binary
         run: cargo build --release --bin dafeiyu
       - name: Verify binary and API integration

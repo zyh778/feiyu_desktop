@@ -46,6 +46,8 @@ jobs:
             pkg-config \
             libgtk-3-dev \
             libwebkit2gtk-4.1-dev \
+            libsoup-3.0-dev \
+            librsvg2-dev \
             libayatana-appindicator3-dev \
             libdbus-1-dev \
             libx11-dev \
@@ -62,7 +64,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run Rust workspace tests
-        run: cargo test --release --workspace
+        shell: bash
+        run: |
+          set -o pipefail
+          if ! cargo test --release --workspace 2>&1 | tee /tmp/cargo-test.log; then
+            rc=${PIPESTATUS[0]}
+            echo "::error title=cargo test failed::$(tail -n 40 /tmp/cargo-test.log | paste -sd ' | ' -)"
+            exit "$rc"
+          fi
       - name: Build Rust release binary
         run: cargo build --release --bin dafeiyu
       - name: Verify Rust binary and API integration (Linux)

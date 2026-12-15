@@ -67,6 +67,17 @@ test('Rust 混合架构 Windows 便携包与 Linux .deb 布局不包含 Electron
     assert.ok(existsSync(path.join(win.dir, 'assets', 'webm', '待机呼吸休闲.webm')));
     assert.ok(!existsSync(path.join(win.dir, 'resources', 'app.asar')));
 
+    // MSVC 静态链接 WebView2LoaderStatic 时可不附带 WebView2Loader.dll
+    const winStatic = buildRustWindows({
+      outDir: path.join(scratch, 'out-win-static'),
+      binaryPath: fakeExe,
+      loaderDllPath: path.join(scratch, 'missing-WebView2Loader.dll'),
+      version,
+      createZip: false,
+    });
+    assert.ok(existsSync(path.join(winStatic.dir, 'dafeiyu.exe')));
+    assert.ok(!existsSync(path.join(winStatic.dir, 'WebView2Loader.dll')));
+
     const deb = buildRustDeb({
       outDir: path.join(scratch, 'out-deb'),
       cacheDir: path.join(scratch, 'cache-deb'),
