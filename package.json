@@ -34,6 +34,8 @@
     "package:win": "npm run build && node scripts/package.mjs win",
     "package:deb": "npm run build && node scripts/package.mjs deb",
     "package:all": "npm run build && node scripts/package.mjs all",
+    "package:rust:win": "node scripts/package-rust.mjs win",
+    "package:rust:deb": "node scripts/package-rust.mjs deb",
     "start": "node lib/desktop.js",
     "check": "node lib/desktop.js --check",
     "test": "node --experimental-strip-types --test desktop/*.test.mjs",
