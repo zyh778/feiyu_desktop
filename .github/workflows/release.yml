@@ -1,0 +1,160 @@
+name: Release (Windows & Linux amd64)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish GitHub Release (otherwise upload workflow artifacts only)'
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Release tag name when publishing manually (default: v<Cargo.toml version>)'
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-amd64:
+    name: Build Windows amd64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Build embedded frontend assets
+        shell: pwsh
+        run: |
+          npm ci
+          npm run build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+      - name: Build Windows amd64 release binary
+        run: cargo build --release --bin dafeiyu
+      - name: Ensure WebView2Loader.dll alongside binary
+        shell: pwsh
+        run: |
+          $dll = "target\release\WebView2Loader.dll"
+          if (-not (Test-Path $dll)) {
+            $found = Get-ChildItem "target\release\build\webview2-com-sys-*" -Recurse -Filter "WebView2Loader.dll" | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+            if (-not $found) { throw "WebView2Loader.dll not found in build output" }
+            Copy-Item $found.FullName $dll
+          }
+      - name: Verify binary and API integration
+        shell: pwsh
+        run: |
+          .\target\release\dafeiyu.exe --check
+          $env:DAFEIYU_RUST_BIN = "$PWD\target\release\dafeiyu.exe"
+          node desktop/api-integration-runner.mjs
+      - name: Package Windows amd64 portable ZIP
+        shell: pwsh
+        run: npm run package:rust:win
+      - name: Upload Windows amd64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dafeiyu-windows-amd64
+          path: dist/*win-x64-portable.zip
+          if-no-files-found: error
+
+  build-linux-amd64:
+    name: Build Linux amd64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux native desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            libdbus-1-dev \
+            libx11-dev \
+            libxext-dev \
+            libxdo-dev
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Build embedded frontend assets
+        run: |
+          npm ci
+          npm run build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+      - name: Build Linux amd64 release binary
+        run: cargo build --release --bin dafeiyu
+      - name: Verify binary and API integration
+        run: |
+          ./target/release/dafeiyu --check
+          DAFEIYU_RUST_BIN="$PWD/target/release/dafeiyu" node desktop/api-integration-runner.mjs
+      - name: Package Linux amd64 deb
+        run: |
+          npm run package:rust:deb
+          dpkg-deb --info dist/*_amd64.deb
+          dpkg-deb --contents dist/*_amd64.deb | head -n 30
+      - name: Upload Linux amd64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dafeiyu-linux-amd64
+          path: dist/*_amd64.deb
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows-amd64, build-linux-amd64]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.release_tag }}" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          else
+            VER=$(node -e "import('./scripts/package-rust.mjs').then(m => console.log(m.readRustVersion()))")
+            TAG="v${VER}"
+          fi
+          if [[ "${TAG}" == *-* ]]; then
+            PRERELEASE="true"
+          else
+            PRERELEASE="false"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: 大肥鱼 ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: release-assets/*
