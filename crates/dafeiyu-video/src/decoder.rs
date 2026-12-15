@@ -30,9 +30,12 @@ impl Default for Vp9AlphaDecoder {
 
 impl Vp9AlphaDecoder {
     pub fn new() -> Self {
+        // 使用单线程同步解码（threads=1）：
+        // 1. 消除彩色轨与 Alpha 轨异步帧线程竞态导致的 alpha 滞后（偶发整帧不透明 alpha=255）及尾帧遗漏；
+        // 2. 避免每次切动作或循环重复创建两组 rayon 线程池，640×360 VP9 单线程已远超实时需求。
         Self {
-            color: Decoder::new(),
-            alpha: Decoder::new(),
+            color: Decoder::with_threads(1),
+            alpha: Decoder::with_threads(1),
             opaque_fallback: Vec::new(),
         }
     }
