@@ -3,9 +3,28 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, inflateRawSync } from 'node:zlib';
 
 import { buildRustDeb, buildRustWindows, readRustVersion } from '../scripts/package-rust.mjs';
+
+function parseZipEntries(buffer) {
+  const entries = new Map();
+  let offset = 0;
+  while (offset + 30 <= buffer.length && buffer.readUInt32LE(offset) === 0x04034b50) {
+    const flags = buffer.readUInt16LE(offset + 6);
+    const method = buffer.readUInt16LE(offset + 8);
+    const compSize = buffer.readUInt32LE(offset + 18);
+    const nameLen = buffer.readUInt16LE(offset + 26);
+    const extraLen = buffer.readUInt16LE(offset + 28);
+    const name = buffer.subarray(offset + 30, offset + 30 + nameLen).toString('utf8');
+    const dataStart = offset + 30 + nameLen + extraLen;
+    const rawPayload = buffer.subarray(dataStart, dataStart + compSize);
+    const data = method === 8 ? inflateRawSync(rawPayload) : rawPayload;
+    entries.set(name, { flags, method, data });
+    offset = dataStart + compSize;
+  }
+  return entries;
+}
 
 function parseArMembers(buffer) {
   assert.equal(buffer.subarray(0, 8).toString('ascii'), '!<arch>\n');
@@ -67,16 +86,27 @@ test('Rust 混合架构 Windows 便携包与 Linux .deb 布局不包含 Electron
     assert.ok(existsSync(path.join(win.dir, 'assets', 'webm', '待机呼吸休闲.webm')));
     assert.ok(!existsSync(path.join(win.dir, 'resources', 'app.asar')));
 
-    // MSVC 静态链接 WebView2LoaderStatic 时可不附带 WebView2Loader.dll
+    // MSVC 静态链接 WebView2LoaderStatic 时可不附带 WebView2Loader.dll，且纯 Node UTF-8 ZIP 保留中文文件名
     const winStatic = buildRustWindows({
       outDir: path.join(scratch, 'out-win-static'),
       binaryPath: fakeExe,
       loaderDllPath: path.join(scratch, 'missing-WebView2Loader.dll'),
       version,
-      createZip: false,
+      createZip: true,
     });
     assert.ok(existsSync(path.join(winStatic.dir, 'dafeiyu.exe')));
     assert.ok(!existsSync(path.join(winStatic.dir, 'WebView2Loader.dll')));
+    assert.ok(winStatic.zip && existsSync(winStatic.zip));
+    const zipEntries = parseZipEntries(readFileSync(winStatic.zip));
+    const rootName = path.basename(winStatic.dir);
+    const exeEntry = zipEntries.get(`${rootName}/dafeiyu.exe`);
+    const zhEntry = zipEntries.get(`${rootName}/assets/webm/待机呼吸休闲.webm`);
+    assert.ok(exeEntry, 'ZIP 应包含 dafeiyu.exe');
+    assert.equal(exeEntry.flags & 0x0800, 0x0800);
+    assert.equal(exeEntry.data.toString('utf8'), 'MZ-fake-exe');
+    assert.ok(zhEntry, 'ZIP 应保留 UTF-8 中文动画文件名');
+    assert.equal(zhEntry.flags & 0x0800, 0x0800);
+    assert.equal(zhEntry.method, 0);
 
     const deb = buildRustDeb({
       outDir: path.join(scratch, 'out-deb'),

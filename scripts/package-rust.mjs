@@ -3,13 +3,117 @@
  * - Windows x64 便携目录 + ZIP（dafeiyu.exe + 可选 WebView2Loader.dll + assets/，零 Electron）
  * - Linux amd64 Debian .deb（/usr/lib/dafeiyu-desktop/dafeiyu + assets/ + /usr/bin/dafeiyu 软链，零 Electron/koffi/Python）
  */
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as zlib from 'node:zlib';
 
 import { tarGzip, writeAr } from './package.mjs';
+
+const ALREADY_COMPRESSED_EXTS = new Set(['.webm', '.png', '.jpg', '.jpeg', '.webp', '.zip', '.gz']);
+
+let crc32Table;
+function computeCrc32(buf) {
+  if (typeof zlib.crc32 === 'function') return zlib.crc32(buf) >>> 0;
+  if (!crc32Table) {
+    crc32Table = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      crc32Table[i] = c >>> 0;
+    }
+  }
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) crc = crc32Table[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** 跨平台纯 Node UTF-8 ZIP 打包（置 UTF-8 标志位 0x0800，避免英文区域 Windows bsdtar 中文路径转码失败）。 */
+export function writeZipDir(sourceDir, outputZip, rootEntryName = path.basename(sourceDir)) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  let entryCount = 0;
+
+  const appendDir = (dirPath, zipPrefix) => {
+    const entries = readdirSync(dirPath, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name, 'en'));
+    for (const entry of entries) {
+      const fullPath = path.join(dirPath, entry.name);
+      const entryName = `${zipPrefix}/${entry.name}`;
+      if (entry.isDirectory()) {
+        appendDir(fullPath, entryName);
+      } else if (entry.isFile()) {
+        const raw = readFileSync(fullPath);
+        const crc = computeCrc32(raw);
+        const ext = path.extname(entry.name).toLowerCase();
+        let method = 0;
+        let payload = raw;
+        if (!ALREADY_COMPRESSED_EXTS.has(ext) && raw.length > 0) {
+          const deflated = zlib.deflateRawSync(raw, { level: 6 });
+          if (deflated.length < raw.length) {
+            method = 8;
+            payload = deflated;
+          }
+        }
+        const nameBuf = Buffer.from(entryName, 'utf8');
+
+        const local = Buffer.alloc(30);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(20, 4);
+        local.writeUInt16LE(0x0800, 6);
+        local.writeUInt16LE(method, 8);
+        local.writeUInt16LE(0, 10);
+        local.writeUInt16LE(0x0021, 12);
+        local.writeUInt32LE(crc, 14);
+        local.writeUInt32LE(payload.length, 18);
+        local.writeUInt32LE(raw.length, 22);
+        local.writeUInt16LE(nameBuf.length, 26);
+        local.writeUInt16LE(0, 28);
+        localParts.push(local, nameBuf, payload);
+
+        const central = Buffer.alloc(46);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE((3 << 8) | 20, 4);
+        central.writeUInt16LE(20, 6);
+        central.writeUInt16LE(0x0800, 8);
+        central.writeUInt16LE(method, 10);
+        central.writeUInt16LE(0, 12);
+        central.writeUInt16LE(0x0021, 14);
+        central.writeUInt32LE(crc, 16);
+        central.writeUInt32LE(payload.length, 20);
+        central.writeUInt32LE(raw.length, 24);
+        central.writeUInt16LE(nameBuf.length, 28);
+        central.writeUInt16LE(0, 30);
+        central.writeUInt16LE(0, 32);
+        central.writeUInt16LE(0, 34);
+        central.writeUInt16LE(0, 36);
+        central.writeUInt32LE(0, 38);
+        central.writeUInt32LE(offset, 42);
+        centralParts.push(central, nameBuf);
+
+        offset += 30 + nameBuf.length + payload.length;
+        entryCount += 1;
+      }
+    }
+  };
+
+  appendDir(sourceDir, rootEntryName.replaceAll('\\', '/'));
+  const centralSize = centralParts.reduce((sum, b) => sum + b.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entryCount, 8);
+  eocd.writeUInt16LE(entryCount, 10);
+  eocd.writeUInt32LE(centralSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  mkdirSync(path.dirname(outputZip), { recursive: true });
+  writeFileSync(outputZip, Buffer.concat([...localParts, ...centralParts, eocd]));
+}
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DIST = path.join(ROOT, 'dist');
@@ -101,7 +205,7 @@ export function buildRustWindows({
   if (createZip) {
     const zip = path.join(outDir, `dafeiyu-desktop-rust_${version}_win-x64-portable.zip`);
     rmSync(zip, { force: true });
-    execFileSync('tar', ['-a', '-c', '-f', zip, '-C', outDir, path.basename(stage)], { stdio: 'inherit' });
+    writeZipDir(stage, zip, path.basename(stage));
     result.zip = zip;
     result.zipBytes = statSync(zip).size;
     result.zipSha256 = sha256File(zip);
