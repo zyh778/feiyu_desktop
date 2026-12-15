@@ -1,155 +1,167 @@
 # 大肥鱼 · 独立桌面版
 
-基于 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) 0.3.7 改造的 Windows / Linux 桌面软件。原项目的 **106 个透明动画全部保留**，文件哈希与上游仓库一致。
+基于 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) 改造的 Windows / Linux 独立桌面宠物与快捷 AI 助手。完整保留原项目全部 **106 段透明动画**（文件哈希与上游一致），无需依赖 DSH、Node 或常驻 Electron 运行时即可流畅陪伴。
 
-## 启动与安装
+---
 
-源码首次使用需要按「数据与开发」准备运行时和构建文件。准备完成后，随包 Electron 即可启动桌宠，运行时不需要安装 DSH、Node 或 npm。
+## 核心特性
 
-Windows 10 / 11 双击 `dafeiyu.cmd`，或在 PowerShell 中运行：
+- **原生透明桌宠（Rust 混合架构）**：单进程轻量运行，纯 Rust VP9+Alpha 解码与内置字体渲染，Windows 采用 `UpdateLayeredWindow`、Linux 采用 X11 32-bit ARGB 实现每像素透明与动态点击穿透，低内存、低占用。
+- **106 段原版动画与物理交互**：支持拖拽、弹簧跟手、甩抛回弹（单屏 / 跨屏可选）、待机/转向/移动/随机动作频率分配、人物占屏比例上限，以及完整的休息/唤醒模式。
+- **多供应商 AI 管理**：原生支持多个 OpenAI 兼容服务商（内置 DeepSeek、OpenAI、OpenRouter、硅基流动、Ollama 本地等一键模板），自动发现 `/models` 目录、测试连接，密钥仅保存在本机 `0600` 配置文件中，不回显明文。
+- **零闪烁快捷问答浮窗**：全局快捷键随时在鼠标所在屏幕居中唤起（默认 `Ctrl+Alt+空格`，支持设置页按键录制与冲突保护）；支持问答、翻译、总结、解释、桌宠聊天五种模式，SSE 流式输出、离线 Markdown / 代码高亮 / LaTeX 公式渲染、代码块与整条回答一键复制。
+- **快捷问答聊天历史**：自动持久化保存最近 N 次快捷问答对话（默认 `20` 次，可在设置页自定义 `0`–`100` 次，下调立即裁剪、设为 `0` 关闭记录），随时在标题栏打开历史面板查看、恢复继续追问、删除或清空。
+- **数据完全兼容**：Rust 原生混合版与 Electron 1.3.2 共享同一用户数据目录与配置结构，无缝迁移无痛升级。
 
-```powershell
-.\dafeiyu.cmd --settings
-.\dafeiyu.cmd --check
-```
+---
 
-运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1` 可创建当前用户的开始菜单快捷方式，加上 `-DesktopShortcut` 可同时创建桌面快捷方式。无需管理员权限；快捷方式指向当前目录，创建后请保留目录位置。设置中的「登录系统后自动启动」使用当前用户的启动文件夹，关闭后会移除本软件创建的登录项。
+## 安装与运行
 
-Linux 运行本目录的 `dafeiyu`：
+### 方式一：下载预编译发行包（推荐，Rust 原生混合版，零 Electron）
+
+前往 GitHub Releases 下载对应平台的 `amd64` 产物（附带 `SHA256SUMS.txt` 校验文件）：
+
+- **Windows 10 / 11（amd64 便携包）**：下载 `dafeiyu-desktop-rust_<version>_win-x64-portable.zip` 解压后，保持 `dafeiyu.exe`、`WebView2Loader.dll` 与 `assets/` 同级：
+  ```powershell
+  .\dafeiyu.exe            # 启动桌宠（常驻系统托盘）
+  .\dafeiyu.exe --settings # 启动并直接打开设置页
+  .\dafeiyu.exe --check    # 自检动画资源与运行环境
+  ```
+- **Linux（Debian / Ubuntu amd64 `.deb`）**：下载 `dafeiyu-desktop-rust_<version>_amd64.deb` 并安装：
+  ```sh
+  sudo apt install ./dafeiyu-desktop-rust_<version>_amd64.deb
+  dafeiyu --settings
+  ```
+  安装后程序位于 `/usr/lib/dafeiyu-desktop/dafeiyu`（自动创建 `/usr/bin/dafeiyu` 软链与桌面应用菜单项），依赖系统 `libwebkit2gtk-4.1-0`、`libayatana-appindicator3-1` 与 `libgtk-3-0`。
+
+> **兼容说明**：仓库同样保留了基于 Electron 的历史桌面版打包入口（`npm run package:win` / `npm run package:deb`）及便携安装脚本（`install.ps1` / `install.sh`）。
+
+---
+
+## 使用指南
+
+### 桌宠交互与陪伴
+- **基础交互**：左键拖拽移动、甩出触发物理回弹、轻点触发随机反馈；右键菜单可按分类点播全部 106 个动作。
+- **休息模式**：右键或设置页点击「让桌宠休息」进入小憩动画，暂停随机动作、漫游与自动碎碎念；轻点桌宠或点击「唤醒桌宠」恢复（休息不影响快捷问答）。
+- **碎碎念与气泡**：默认开启 AI 自动碎碎念（每 300 秒一次，可自定义间隔或关闭），也可手动触发「现在说一句」；点击说话气泡可柔和收起，调用失败直接提示真实原因。
+- **系统托盘与自启**：桌宠与设置窗不占用任务栏/Dock，统一通过系统托盘管理；设置页支持「登录系统后自动启动」（Windows 写入当前用户启动文件夹 `.lnk`，Linux 写入 `~/.config/autostart/dafeiyu.desktop`）。
+
+### 快捷问答与聊天历史
+- **随时唤起**：按全局快捷键 **Ctrl+Alt+空格**（macOS 为 `Command+Alt+空格`）或通过右键/托盘打开，始终在当前鼠标所在屏幕居中显示；支持拖动标题栏、四边/四角缩放（最大高度不超过半屏）、图钉置顶常驻，未固定时点击外部自动隐藏，`Esc` 或关闭按钮结束当前对话。
+- **五种模式与多轮追问**：左下角可切换 **问答 / 翻译 / 总结 / 解释 / 桌宠聊天**；`Enter` 发送、`Shift+Enter` 换行（中文输入法确认候选词不误发）。追问自动携带最近 6 轮已完成上下文，支持随时「停止生成」，生成期间可提前输入下一问草稿。
+- **富文本排版与复制**：全离线支持 Markdown 标题、表格、嵌套列表、代码块语法高亮及 KaTeX 公式（`$...$`、`$$...$$`、`\(...\)`、`\[...\]`），不访问任何外部 CDN；代码块与回答均支持一键复制。
+- **聊天历史记录**：
+  - 点击快捷问答标题栏的 **时钟（聊天历史）图标** 打开历史面板，查看最近保存的对话列表（标题、模式、轮数、时间、模型）。
+  - 点击任意历史记录即可加载回窗口继续追问；支持在面板内新建对话、删除单条记录或二次确认清空全部历史。
+  - 在设置页 **外观、快捷键与行为 → 快捷问答历史记录次数** 可自定义保留条数（默认 `20`，范围 `0`–`100`；设为 `0` 关闭记录，下调上限时立即按新上限裁剪）。
+
+### 多 AI 供应商与模型切换
+- 在设置页「AI 供应商」可添加、编辑、切换和删除多个 OpenAI 兼容接口（支持 DeepSeek、OpenAI、OpenRouter、硅基流动、Ollama 本地等），点击「获取模型」可预览 `/models` 目录，也可手动输入模型 ID 并一键测试连接。
+- 快捷问答标题栏可直接切换供应商与模型，修改后与设置页实时同步，且不清空当前对话。
+- 软件本体可完全离线播放全部动画；AI 能力使用用户自行配置的兼容接口，费用由所选服务商计费。
+
+---
+
+## 数据目录
+
+用户配置、记忆与历史数据保存在当前用户的数据目录中（设置环境变量 `DAFEIYU_DATA_DIR` 可覆盖路径）：
+
+- **Windows**：`%APPDATA%\dafeiyu\`
+- **Linux / macOS**：`${XDG_DATA_HOME:-~/.local/share}/dafeiyu/`
+
+| 文件 | 用途 |
+| :--- | :--- |
+| `ai-settings.json` | 多 AI 供应商配置与密钥（Unix 权限 `0600`） |
+| `preferences.json` | 登录自启、快捷问答全局快捷键、聊天历史保留次数 |
+| `assistant-history.json` | 快捷问答历史对话记录（按设置的最近 N 次保留） |
+| `dsh-pet/main-config.jsonc` | 桌宠名称、尺寸、占屏比例、动作权重、物理参数与碎碎念间隔 |
+| `dsh-pet/memory.json` | 「和大肥鱼聊天（有记忆）」模式对话记忆 |
+
+---
+
+## 开发、测试与打包
+
+### 环境要求
+- **Node.js** >= 22.12（构建前端离线 Markdown/KaTeX 资源与运行测试/打包脚本）
+- **Rust** >= 1.95（编译 Rust 原生混合版 `crates/`；Linux 还需安装 `pkg-config`、`libgtk-3-dev`、`libwebkit2gtk-4.1-dev`、`libayatana-appindicator3-dev`、`libdbus-1-dev`、`libx11-dev`、`libxext-dev`、`libxdo-dev`）
+
+### 本地开发与测试
 
 ```sh
-./dafeiyu --settings
-./install.sh
-```
-
-安装后应用菜单中会出现「大肥鱼」，也可以运行 `~/.local/bin/dafeiyu`。普通用户安装，无需 sudo。桌宠使用独立透明窗口运行。
-
-## 使用
-
-- 拖动宠物可以移动，甩出会反弹；点击有回应。
-- 右键或设置页「让桌宠休息」可进入安静休息模式：复用原有休息动画循环，暂停随机动作、漫游和自动碎碎念；点击桌宠或选择「唤醒桌宠」恢复。休息不影响独立快捷问答，退出软件再打开会自然醒来。
-- 设置页新增「人物占主屏宽度上限」：默认 20%，按人物本体宽度计算，实际动画画框仍受原有像素大小上限约束。
-- 设置页新增待机、转向、移动三个动作频率滑块，剩余概率分配给随机动作；合计最多 100%，固定位置开启时转向/移动暂不参与随机链。
-- 设置页新增「拖拽弹簧跟手」开关，关闭后人物会直接贴住指针，旧配置缺少该字段时保持原有弹簧跟手行为。
-- 右键「动作」能访问完整分类、事件动画与全部 106 个动作。
-- 右键「桌宠设置」可以搜索和点播全部动作，调整名字、大小、位置、漫游及 AI 碎碎念。
-- 设置页支持暗色模式；首次打开跟随系统，手动切换后会记住选择。
-- 桌宠运行时在任务栏保留一个合并后的“大肥鱼”图标；从任务栏关闭会退出整个软件，不会自动重启。
-- 桌宠与设置窗口不再占用 Dock；运行入口位于系统托盘，关闭或最小化设置后仍常驻后台。
-- 「现在说一句」或右键「碎碎念」生成一句真实 AI 短句；右键「对话」支持有记忆的聊天。
-- 右键「快捷问答」在鼠标所在屏幕的工作区正中心打开紧凑输入窗，鼠标在同一屏幕内的位置不影响开窗位置。首屏不显示动作列表；Enter 发送，Shift+Enter 换行，输入栏左下角可切换问答、翻译、总结、解释。
-- 大肥鱼运行时可按全局快捷键 **Ctrl+Alt+空格** 唤起并聚焦快捷问答（macOS 为 Command+Alt+空格），桌宠隐藏或问答窗口关闭时也有效；重复按键复用原窗口和对话。
-- 在设置页「外观与启动 → 快捷问答快捷键」点击输入框后直接按下组合键，再点「应用」即可立即生效；支持 `Ctrl+Alt+Q`、空格和 `F8` 等按键，退格或「清除」会关闭。冲突会提示并保留旧快捷键及配置，退出软件会释放注册。
-- 首次更新到包含快捷键的版本需要重启整个大肥鱼一次，让常驻后台注册快捷键；仅关闭快捷问答窗口不够。之后修改快捷键无需重启。
-- 回答后可直接在底部继续提问，无需新建对话；窗口默认高度为 280 px，用户可以拖动四边或四角调整高度和宽度，未手动调整时保持默认高度，超出内容在记录区滚动。调整后的尺寸会在窗口隐藏后保留，可停止生成、逐条复制或清空对话；失败或取消后也能继续输入。
-- 快捷问答按模型返回的内容逐段显示，支持 Markdown 标题、表格、嵌套列表、链接、代码高亮和 LaTeX 公式。公式可写成 `$...$`、`$$...$$`、`\(...\)`、`\[...\]`，渲染器和字体全部随包提供，排版无需访问外部 CDN。
-- 每个代码块右上角有「复制代码」，只复制代码正文；每条回答有「复制回答」，复制完整 Markdown 原文。生成中和停止后的部分回答也可以复制，按钮会提示「已复制」或「复制失败」。
-- 生成时可先输入下一问，输入草稿和光标保持不变；中文输入法确认候选词不会误发送。
-- 点击「停止生成」会同时取消后台请求，保留已经生成的正文；中途出错也会保留正文并显示原因。只有成功完成的问答才会进入后续上下文，部分回答仍可复制。
-- 停留在记录底部时自动跟随输出；向上滚动阅读后保留当前位置，滚回底部可恢复跟随。
-- 快捷问答的上下文为最近六轮已完成的问答，过长内容按请求预算截断；窗口隐藏后记录保留，关闭窗口或退出程序后清除，不写入桌宠聊天记忆文件。
-- 助手标题栏可拖动，四边和四角均可调整大小；未固定时点击其他窗口或桌面空白处自动隐藏（再次唤起保留回答），右上角图钉固定后置顶常驻，Esc 或关闭按钮关闭窗口。回答支持常用 Markdown 格式和复制。
-- 设置页可以直接填写 OpenAI 兼容接口地址、模型和 API 密钥，也可以使用 DeepSeek、OpenRouter、Ollama 等兼容服务。
-- 设置页自动从已配置接口的 `/models` 获取目录，也可在填写新地址、密钥后点击「获取模型」预览再选择；不支持模型目录时仍可手动填写 ID。获取目录不自动选择模型，也不保存草稿配置。
-- 快捷问答标题栏的模型按钮随名称长度收缩，长名称截断，余下空白可拖动窗口。点击可搜索、刷新并切换模型，或手动输入 ID。选择会保存为当前 AI 模型，与设置页同步，并用于后续问答和桌宠 AI 调用；切换不清空已有对话。
-- 密钥保存在当前用户数据目录的 `ai-settings.json`；设置页不会回显已保存的密钥。Linux 文件权限为仅当前用户可读写，Windows 使用用户数据目录的文件权限。
-- 自动碎碎念默认开启，默认每 300 秒一次。调用失败会显示真实原因，不会用预设台词伪装成功。
-- 右键「退出大肥鱼」或设置页「退出大肥鱼」同时关闭后台和透明窗口。
-
-软件本身可离线播放全部动画；AI 功能需要可用的兼容接口，其用量由所选服务商计费。设置页的“测试连接”会发起一次最小请求。
-
-## 数据与开发
-
-对话记忆、AI 接口设置和运行信息保存在当前用户的数据目录：Windows 为 `%APPDATA%\dafeiyu\`，Linux 为 `${XDG_DATA_HOME:-~/.local/share}/dafeiyu/`。设置 `DAFEIYU_DATA_DIR` 可覆盖目录，并隔离 Electron 窗口配置。登录自启默认关闭，需在设置中手动开启。
-
-新增实现集中在 `desktop/`，入口编译到 `lib/desktop.js`；原播放器的透明窗口、原版共享核心与素材继续使用上游实现。使用 Node.js 22.12 或更新版本开发：
-
-```sh
+# 1. 安装依赖并构建内嵌前端资源（Rust 后端通过 rust-embed 打包 lib/）
 npm ci
-npm run setup
+npm run build
+
+# 2. 运行 Node 单元测试与本地 HTTP/SSE 接口集成测试
 npm test
 npm run test:api
-npm start -- --settings
+
+# 3. 编译并测试 Rust 原生混合架构
+cargo test --workspace
+cargo build --release --bin dafeiyu
+
+# 4. 使用 Rust 二进制运行全量接口集成测试与环境自检
+./target/release/dafeiyu --check
+DAFEIYU_RUST_BIN="$PWD/target/release/dafeiyu" node desktop/api-integration-runner.mjs
 ```
 
-`npm run setup` 按当前系统及 CPU 架构下载并校验 Electron 到 `runtime/electron/`，再构建入口；后续仅修改代码可运行 `npm run build`。下载版本和镜像分别通过 `DSH_PET_ELECTRON_VERSION`、`DSH_PET_ELECTRON_MIRROR` 覆盖；`DSH_PET_ELECTRON_PATH` 可指定已准备好的运行时。
-
-发行构建使用随包 Electron，不依赖目标机器另外安装 Node.js：
+Windows PowerShell 下验证 Rust 产物：
 
 ```powershell
-npm run package:win   # dist/dafeiyu-1.3.2-win-x64/dafeiyu.exe + portable.zip
-npm run package:deb   # dist/dafeiyu-desktop_1.3.2_amd64.deb
-npm run package:all   # 同时生成 Windows 和 Debian 产物
+.\target\release\dafeiyu.exe --check
+.\target\release\dafeiyu.exe --poc-smoke
+$env:DAFEIYU_RUST_BIN = "$PWD\target\release\dafeiyu.exe"
+node desktop/api-integration-runner.mjs
 ```
 
-Windows 产物是便携目录和 ZIP，`dafeiyu.exe` 与 `resources/` 必须保持同级；Debian 产物是 amd64 `.deb`，安装后入口为 `/usr/lib/dafeiyu-desktop/dafeiyu`（同时提供 `/usr/bin/dafeiyu` 命令软链），菜单文件位于 `/usr/share/applications/dafeiyu.desktop`。打包脚本会按目标平台下载 Electron 43.3.0，将主入口、106 段动画、设置页、快捷问答和桌宠 Helper 放入标准 `app.asar`，并将外部进程所需的托盘脚本/图标解包到 `app.asar.unpacked`，为 Linux `.deb` 附带 `koffi` X11 原生模块。
+### 跨平台发行打包
 
-快捷问答从模型接口到页面使用 SSE 增量传输，正常生成无需等待整段回答。只返回普通 JSON 的兼容服务仍可使用；若服务明确拒绝流式参数，会回退一次普通请求。旧客户端不请求 SSE 时，后台继续返回完整 JSON。更新代码并构建后，请从托盘退出旧进程再重新启动，以加载新的后台和页面。
+**Rust 原生混合版（推荐）**：
 
-`npm test` 验证接口、流式解析与取消、平台初始化、路径、登录项、打包结构和请求定时器释放；`npm run test:api` 在隔离数据目录中验证真实本机 HTTP 接口及流式首段交付，可在 Windows 和 Linux 运行，不打开窗口、不使用用户密钥。Windows 可运行 `npm run test:windows`、Linux 可运行 `npm run test:linux` 检查原生透明窗口、动画播放、设置和问答窗口，以及流式增量、停止、草稿、滚动和安全 Markdown，截图及报告写入 `.cache/`；此测试会短暂打开测试窗口。`test:interaction`、`test:theme`、`test:assistant`、`test:taskbar`、`test:linux` 和 `test:api:desktop` 需要 Linux 的 Xvfb 图形环境。`upstream-assets.json` 记录全部原始动画的哈希和来源。
+```sh
+# Windows amd64 便携目录 + ZIP（需先完成 cargo build --release --bin dafeiyu）
+npm run package:rust:win   # dist/dafeiyu-desktop-rust_<ver>_win-x64-portable.zip
 
-本轮迁入的上游小功能与来源提交见 [迁入记录](docs/upstream-features-2026-11-11.md)，包括睡眠/唤醒、动作频率、人物占屏比例、拖拽弹簧跟手、说话气泡收缩、余额档位排版，以及画布原点和子菜单收起修复。
+# Linux amd64 Debian .deb（需先在 Linux 完成 cargo build --release --bin dafeiyu）
+npm run package:rust:deb   # dist/dafeiyu-desktop-rust_<ver>_amd64.deb
+```
+
+**Electron 兼容版**：
+
+```sh
+npm run setup        # 下载随包 Electron 运行时并构建入口
+npm run package:win  # dist/dafeiyu-<ver>-win-x64/ + portable.zip
+npm run package:deb  # dist/dafeiyu-desktop_<ver>_amd64.deb
+npm run package:all  # 同时构建 Windows 与 Debian 产物
+```
+
+### GitHub Actions 自动化工作流
+- **[.github/workflows/test.yml](.github/workflows/test.yml)**：每次 `push` / `pull_request` 自动在 `ubuntu-latest` 与 `windows-latest` 运行 Node 单元测试、Rust 工作区测试、Release 编译及双端接口集成测试。
+- **[.github/workflows/release.yml](.github/workflows/release.yml)**：推送 `v*` 标签（或在 Actions 页面手动触发 `workflow_dispatch`）时，自动在 `windows-latest` 与 `ubuntu-latest` 分别编译验证并打包 **Windows amd64 便携 ZIP** 与 **Linux amd64 `.deb`**，自动生成 `SHA256SUMS.txt` 并发布 GitHub Release。
+
+---
 
 ## 来源与许可
 
-原项目：[PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)。本软件沿用其角色、动画、原版物理和菜单实现，原作者署名与代码 LICENSE 随包保留。新增代码采用 MIT；原动画、提示词等素材禁止商用。介绍、展示或分发二次创作时，请保留原项目地址。
+- 原项目：[PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)，上游同步记录见 [docs/upstream-features-2026-11-11.md](docs/upstream-features-2026-11-11.md)。
+- 本项目新增代码采用 **MIT** 协议；原动画、角色、提示词等素材**禁止商用**。二次分发或展示时请保留原项目署名与地址。
 
-## 1.0.1 交互修复
+---
 
-- Linux/X11 使用实时系统鼠标坐标，修复点击穿透期间 Electron 缓存位置不更新造成的拖动失效。
-- 透明窗口外框保持在工作区内，视频在画布内调整位置，避免窗口管理器强制移动后与物理坐标分离。
-- 命中区随真实人物位置更新，屏幕接缝处保持身体完整；甩抛沿用原版物理参数。
+## 版本记录
 
-新增几何、命中区和双通道输入回归用例。Linux 开发环境安装 `xvfb`、`mutter`、`xdotool` 后，可运行 `npm run test:interaction`，在隔离显示中测试四角定位、真实拖动、甩抛反弹、跨屏和对话框输入。
+### 2.0.0-alpha.1（Rust 原生混合架构与快捷问答升级）
+- 新增 Rust 原生混合单进程桌面客户端（`crates/`），内置纯 Rust VP9+Alpha 解码、字体渲染、Win32/X11 原生透明窗口、原生级联右键菜单、系统托盘、动态全局快捷键及 axum 本地 HTTP/SSE 服务。
+- 重构 Windows 快捷问答唤起机制：引入 `DWMWA_CLOAK` 隐身斗篷、`DWMWA_TRANSITIONS_FORCEDISABLED`、禁用 WebView2 遮挡节流及双帧 `rAF` 同步揭开，彻底解决开窗白屏/错位/旧帧闪烁问题。
+- 新增快捷问答聊天历史记录功能：自动持久化最近 N 次对话，支持历史面板查看、恢复续聊、单条删除与清空，并在设置页自定义保留次数（0–100）。
+- 升级多 AI 供应商管理与界面：支持多供应商卡片增删改切、常用服务商快捷填充与快捷问答面板内跨供应商切换模型；新增 Windows/Linux amd64 Rust 发行打包脚本与 GitHub Actions 自动构建发布工作流。
 
-`npm run test:assistant` 使用隔离桌面和本机模拟接口，验证纯输入首屏、模型搜索与跨窗口同步、多轮追问、默认高度、手动缩放、上下文大小限制，以及中文输入法、拖动缩放、图钉、外部点击隐藏和安全 Markdown 渲染；报告与截图保存在命令输出的临时目录，不使用用户的 AI 密钥。
+### 1.3.2（跨平台功能同步与 Linux 适配完善）
+- 全面同步 Windows 与 Linux 双端能力：SSE 流式问答、离线 Markdown/KaTeX 渲染与复制、上游桌宠交互（休息模式、动作频率、占屏上限、拖拽弹簧）及设置页按键录制快捷键。
+- 完善 Linux `.deb` 打包、Ayatana 托盘与 `koffi` X11 模块，补齐 Linux Xvfb 图形回归测试。
 
-## 1.0.2 设置菜单修复
-
-独立版右键「桌宠设置」和「退出大肥鱼」直接调用本机桌宠接口。设置窗口已打开时，再次点击会恢复最小化窗口并带到前台；关闭后可以重新打开。
-
-交互回归增加真实右键菜单点击，验证首次打开、最小化后恢复、关闭后重开和退出后台，与原有五项交互检查一同运行。
-
-## 1.0.3 设置页暗色模式
-
-设置页右上角新增暗色模式开关。未手动选择时跟随系统主题，手动选择后保存在本机；页面、卡片、表单、动作库和操作按钮会同步切换。
-
-## 1.1.0 自建 AI 接口与界面优化
-
-- AI 改为用户自行配置 OpenAI 兼容接口、模型和密钥，不再调用 Codex CLI 或读取 Codex 工作日志。
-- 移除“跟随 Codex 工作状态”和“工作状态动画”入口；自动碎碎念、手动碎碎念和对话继续使用新建接口。
-- 设置页重新整理为外观、AI 接口、陪伴和动作库四个区域，加入本地图标、密钥显示切换与连接测试。
-- Linux 设置窗口补齐应用图标和 `WM_CLASS`，Dock/任务栏不再显示成通用 Electron。
-
-## 1.1.1 任务栏与退出修复
-
-- 桌宠 Helper 与设置窗口统一使用 `dafeiyu` 应用身份，两个窗口在 Linux Dock/任务栏中合并为一个图标。
-- 桌宠运行时保留任务栏入口；透明宠物窗口不再被标记为跳过任务栏。
-- Dock/任务栏关闭请求改为退出整个软件，宿主守护进程不会再把宠物重新拉起。
-- 应用图标去除外部白色背景，保留人物与文字主体，并使用透明边缘适配浅色和深色任务栏。
-
-## 1.2.0 系统托盘
-
-- 桌宠和设置窗口不再出现在 Dock/任务栏，运行入口统一移到系统托盘。
-- 托盘使用透明背景的角色专用图标，不再显示带白色画布和底部文字的完整图。
-- 托盘右键菜单提供“打开桌宠设置”“显示桌宠”“隐藏桌宠”“重载配置”和“退出大肥鱼”。
-- 设置窗口的关闭和最小化都会隐藏到托盘；再次从托盘打开时恢复原窗口，后台持续运行。
-
-## 1.2.1 甩抛范围
-
-- “外观与位置”新增“甩抛回弹范围”，可选择仅在松手所在屏幕内回弹，或允许跨屏幕甩抛。
-- 选项直接复用现有 `confineToScreen` 物理配置，不改变拖动和普通移动行为。
-
-## 1.3.1 全部动作自动随机与登录自启
-
-- 现有自动随机链新增“全部动作”池，106 段动作都可以自动随机播放，包括余额、工作状态、碎碎念、拖拽和点击动作；不需要额外轮播定时器。
-- 设置页新增“登录 Ubuntu 后自动启动”，通过用户级 `~/.config/autostart/dafeiyu.desktop` 生效。
-- 开机自启与宠物外观设置共用保存按钮；页面间距和卡片留白同步收紧。
-
-## 1.3.2 跨平台功能同步与 Linux 适配完善
-
-- 全面同步 Windows 与 Linux 双端能力：SSE 快捷问答流式输出、离线 Markdown/KaTeX 渲染与代码/回答复制、280 px 可缩放问答窗口、上游桌宠交互（睡眠/唤醒、动作频率、人物占屏上限、拖拽弹簧开关、说话气泡点击收缩、余额档位排版）及设置页直接按键录入快捷键。
-- 修复 Linux `.deb` 打包运行缺口：打包模式下登录自启正确写入 `/usr/lib/dafeiyu-desktop/dafeiyu`，Ayatana 托盘脚本与图标自动解包至 `app.asar.unpacked`，DEB 附带 Linux `koffi` 原生模块以保持 X11 点击穿透与隐藏 Dock 能力，并补充 `/usr/bin/dafeiyu` 命令软链与推荐依赖。
-- 完善 `install.sh`：安装前校验运行时与构建产物，仅同步运行所需文件（跳过 `.git`、`dist`、`.cache` 等目录）。
-- 修复设置页快捷键录入 `Win`/`Super`/`上翻页`/`下翻页` 别名回传与 Linux 平台标签显示。
-- 补齐 Linux Xvfb 图形回归：`test:theme` 改由同源本地 HTTP 加载 ES Module，`test:assistant` 补全 `/desktop/shortcut-capture.js` 与流式/Markdown/复制检查，新增 `npm run test:linux` 对齐 Windows 端全量冒烟检查。
+### 1.3.1 及早期版本
+- **1.3.1**：全部 106 段动作加入自动随机池，新增登录系统后自动启动。
+- **1.2.0 – 1.2.1**：系统托盘常驻、合并任务栏身份，新增单屏/跨屏甩抛范围配置。
+- **1.1.0 – 1.1.1**：支持自建 OpenAI 兼容 AI 接口、设置页暗色模式与自定义图标。
+- **1.0.1 – 1.0.3**：修复 Linux/X11 点击穿透与拖动、设置菜单聚焦及暗色主题持久化。
