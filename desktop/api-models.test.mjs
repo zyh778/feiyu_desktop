@@ -58,3 +58,41 @@ test('未保存接口的模型发现不会把旧密钥发送到不同服务商',
   assert.equal(current.model, 'keep-model');
   assert.equal(current.apiKey, 'stored-key');
 });
+
+test('多供应商配置支持迁移、新增、切换、删除与跨源密钥隔离', () => {
+  const migrated = api.normalizeAiStore({ baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', apiKey: 'sk-ds' });
+  assert.equal(migrated.providers.length, 1);
+  assert.equal(migrated.activeProviderId, 'default');
+  assert.equal(migrated.providers[0].name, 'DeepSeek');
+
+  const added = api.upsertAiProvider(migrated, {
+    create: true,
+    name: '我的中转',
+    baseUrl: 'https://relay.example.com/v1',
+    model: 'gpt-4o-mini',
+    apiKey: 'sk-relay',
+    activate: true,
+  });
+  assert.equal(added.providers.length, 2);
+  assert.equal(added.baseUrl, 'https://relay.example.com/v1');
+  assert.equal(added.apiKey, 'sk-relay');
+
+  const pub = api.publicAiSettings(added);
+  assert.equal(pub.providers.length, 2);
+  assert.equal(pub.activeProviderName, '我的中转');
+  assert.equal('apiKey' in pub, false);
+  assert.equal(pub.providers.every(p => !('apiKey' in p)), true);
+
+  const previewNew = api.providerPreviewSettings(added, { create: true, baseUrl: 'https://third.example.com/v1', apiKey: '' });
+  assert.equal(previewNew.apiKey, '');
+
+  const switched = api.selectAiProvider(added, 'default');
+  assert.equal(switched.baseUrl, 'https://api.deepseek.com/v1');
+  assert.equal(switched.apiKey, 'sk-ds');
+
+  const relayId = added.providers[1].id;
+  const deleted = api.deleteAiProvider(switched, relayId);
+  assert.equal(deleted.providers.length, 1);
+  assert.throws(() => api.deleteAiProvider(deleted, 'default'), /至少需要保留一个/);
+});
+

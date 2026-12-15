@@ -130,10 +130,17 @@ test('设置页提供单屏与跨屏甩抛选项并接入保存', async () => {
   assert.match(html, /confineToScreen:element\('throw-scope'\)\.value==='single'/);
   assert.match(html, /element\('throw-scope'\)\.value=config\.confineToScreen===true\?'single':'cross'/);
   assert.match(html, /id="autostart"/);
+  assert.match(html, /id="assistant-history-limit"/);
+  assert.match(html, /id="clear-assistant-history"/);
+  assert.match(html, /assistantHistoryLimit:historyLimit/);
   assert.match(html, /id="drag-spring"/);
   assert.match(html, /dragSpring:draftDragSpring/);
   assert.doesNotMatch(html, /id="event-rotation"/);
   assert.doesNotMatch(html, /id="save-app"/);
+  const assistantHtml = await readFile(new URL('./assistant.html', import.meta.url), 'utf8');
+  assert.match(assistantHtml, /id="history-btn"/);
+  assert.match(assistantHtml, /id="history-panel"/);
+  assert.match(assistantHtml, /\/desktop\/assistant\/history/);
 });
 
 test('设置页快捷键控件使用键盘录入模块', () => {
@@ -150,6 +157,12 @@ test('启动设置校验并保留默认值', () => {
   assert.equal(normalizeAppSettings({ autostartEnabled: false }, { autostartEnabled: true, assistantShortcut: 'Ctrl+Alt+Q' }).assistantShortcut, 'Control+Alt+Q');
   assert.equal(normalizeAppSettings({ assistantShortcut: '' }, { whisperSec: 300 }).assistantShortcut, '');
   assert.throws(() => normalizeAppSettings({ assistantShortcut: 'A' }), /快捷键/);
+  assert.equal(normalizeAppSettings({ assistantHistoryLimit: 0 }).assistantHistoryLimit, 0);
+  assert.equal(normalizeAppSettings({ assistantHistoryLimit: 50 }).assistantHistoryLimit, 50);
+  assert.equal(normalizeAppSettings({ autostartEnabled: true }, { assistantHistoryLimit: 12 }).assistantHistoryLimit, 12);
+  for (const invalid of [-1, 101, 2.5, '10', null]) {
+    assert.throws(() => normalizeAppSettings({ assistantHistoryLimit: invalid }), /历史记录条数/);
+  }
 });
 
 test('登录自启文件包含安全的 Exec 和标记', () => {

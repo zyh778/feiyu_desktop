@@ -19,7 +19,8 @@ const expectedVersion = JSON.parse(await readFile(path.join(root, 'package.json'
 const scratch = await mkdtemp(path.join(tmpdir(), 'dafeiyu-api-integration-'));
 const data = path.join(scratch, 'data');
 const reportPath = process.env.DAFEIYU_API_REPORT || path.join(scratch, 'result.json');
-const binary = graphical ? path.join(root, 'runtime/electron', electronRelativePath()) : process.execPath;
+const rustBin = process.env.DAFEIYU_RUST_BIN || '';
+const binary = rustBin || (graphical ? path.join(root, 'runtime/electron', electronRelativePath()) : process.execPath);
 const received = [];
 const modelRequests = [];
 let streamGate;
@@ -98,15 +99,17 @@ try {
     XDG_CONFIG_HOME: path.join(scratch, 'profile'),
     APPDATA: path.join(scratch, 'profile'),
     DAFEIYU_HEADLESS: graphical ? '0' : '1',
+    ...(rustBin ? { DAFEIYU_VERSION_OVERRIDE: expectedVersion } : {}),
   };
   const logs = [];
-  child = spawn(binary, [path.join(root, 'lib/desktop.js')], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const spawnArgs = rustBin ? [] : [path.join(root, 'lib/desktop.js')];
+  child = spawn(binary, spawnArgs, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => logs.push(String(chunk)));
   const { instance, health } = await waitInstance();
   results.push({ name: '独立版启动', ok: health.actions === 106 });
 
   const initialApp = await request(instance.port, '/desktop/app-settings');
-  results.push({name:'默认快捷键配置可读取且不泄露后台令牌',ok:initialApp.assistantShortcut==='Control+Alt+Space'&&!JSON.stringify(initialApp).includes('helperToken')});
+  results.push({name:'默认快捷键配置可读取且不泄露后台令牌',ok:initialApp.assistantShortcut==='Control+Alt+Space'&&initialApp.assistantHistoryLimit===20&&!JSON.stringify(initialApp).includes('helperToken')});
   const unauthorizedControl=await fetch(`http://127.0.0.1:${instance.port}/desktop/shortcut/connect`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({port:12345,pid:1})});
   results.push({name:'后台快捷键控制通道拒绝未授权注册',ok:unauthorizedControl.status===403});
   results.push({
@@ -277,6 +280,37 @@ try {
     await new Promise(resolve => setTimeout(resolve, 25));
   }
   results.push({ name: '取消问答后释放模型服务', ok: cancelStarted && released });
+
+  // 快捷问答聊天历史：按自定义条数记录、续聊、切换、裁剪、删除、清空和关闭
+  await request(instance.port, '/desktop/assistant/history/clear', 'POST', {});
+  const updatedLimit = await request(instance.port, '/desktop/app-settings', 'POST', { assistantHistoryLimit: 2 });
+  const rejectedLimit = await fetch(`http://127.0.0.1:${instance.port}/desktop/app-settings`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ assistantHistoryLimit: 101 }),
+  });
+  results.push({ name: '快捷问答历史保留次数可自定义且校验上下界', ok: updatedLimit.assistantHistoryLimit === 2 && rejectedLimit.status === 400 });
+  const h1 = await request(instance.port, '/desktop/assistant/ask', 'POST', { text: '历史会话一首问', mode: 'ask', sessionId: 'hist-s1' });
+  await request(instance.port, '/desktop/assistant/ask', 'POST', { text: '历史会话一追问', mode: 'ask', sessionId: 'hist-s1', history: [{ role: 'user', content: '历史会话一首问' }, { role: 'assistant', content: h1.reply }] });
+  await request(instance.port, '/desktop/assistant/ask', 'POST', { text: '历史会话二', mode: 'translate', sessionId: 'hist-s2' });
+  await request(instance.port, '/desktop/assistant/ask', 'POST', { text: '历史会话三', mode: 'summary', sessionId: 'hist-s3' });
+  const histAfterThree = await request(instance.port, '/desktop/assistant/history');
+  results.push({
+    name: '历史记录按保留上限仅保留最近 N 次对话',
+    ok: histAfterThree.limit === 2 && histAfterThree.sessions.length === 2
+      && histAfterThree.sessions[0].id === 'hist-s3' && histAfterThree.sessions[1].id === 'hist-s2',
+  });
+  const selectedHist = await request(instance.port, '/desktop/assistant/history/select', 'POST', { id: 'hist-s2' });
+  results.push({ name: '历史对话可切换回当前会话', ok: selectedHist.session?.id === 'hist-s2' && selectedHist.session?.turns?.length === 1 });
+  const trimmedLimit = await request(instance.port, '/desktop/app-settings', 'POST', { assistantHistoryLimit: 1 });
+  const histTrimmed = await request(instance.port, '/desktop/assistant/history');
+  results.push({ name: '下调历史保留次数后立即裁剪旧记录', ok: trimmedLimit.assistantHistoryLimit === 1 && histTrimmed.sessions.length === 1 && histTrimmed.sessions[0].id === 'hist-s3' });
+  const afterDelHist = await request(instance.port, '/desktop/assistant/history/delete', 'POST', { id: 'hist-s3' });
+  results.push({ name: '支持删除单条历史对话', ok: Array.isArray(afterDelHist.sessions) && afterDelHist.sessions.length === 0 });
+  await request(instance.port, '/desktop/app-settings', 'POST', { assistantHistoryLimit: 0 });
+  await request(instance.port, '/desktop/assistant/ask', 'POST', { text: '关闭后不应记录', mode: 'ask', sessionId: 'hist-off' });
+  const histDisabled = await request(instance.port, '/desktop/assistant/history');
+  results.push({ name: '历史保留次数设为 0 时不记录新对话', ok: histDisabled.limit === 0 && histDisabled.sessions.length === 0 });
+  await request(instance.port, '/desktop/app-settings', 'POST', { assistantHistoryLimit: 20 });
+
   const cleared = await request(instance.port, '/desktop/ai', 'POST', {
     baseUrl: apiBase,
     model: 'integration-model',
