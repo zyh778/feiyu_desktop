@@ -7,6 +7,44 @@ export const DEFAULT_AI_SETTINGS = {
   apiKey: '',
 };
 
+export const DEFAULT_PROVIDER_ID = 'default';
+
+/** 按常见域名推导友好的默认供应商名称。 */
+export function inferProviderName(baseUrl = '') {
+  try {
+    const parsed = new URL(baseUrl);
+    const host = parsed.hostname.toLowerCase();
+    const map = {
+      'api.openai.com': 'OpenAI',
+      'api.deepseek.com': 'DeepSeek',
+      'openrouter.ai': 'OpenRouter',
+      'api.siliconflow.cn': '硅基流动',
+      'api.anthropic.com': 'Anthropic',
+      'generativelanguage.googleapis.com': 'Gemini',
+      'dashscope.aliyuncs.com': '通义千问',
+      'ark.cn-beijing.volces.com': '火山方舟',
+    };
+    if (map[host]) return map[host];
+    if ((host === '127.0.0.1' || host === 'localhost') && parsed.port === '11434') return 'Ollama 本地';
+    return host || '自定义供应商';
+  } catch {
+    return '自定义供应商';
+  }
+}
+
+function isSafeProviderId(id) {
+  return typeof id === 'string' && id.length > 0 && id.length <= 48 && /^[A-Za-z0-9_-]+$/.test(id);
+}
+
+function nextProviderId(providers) {
+  const used = new Set(providers.map(p => p.id));
+  for (let i = 1; i <= 9999; i += 1) {
+    const candidate = `provider-${i}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return `provider-${providers.length + 1}`;
+}
+
 /** 规范化接口设置；保留已存密钥，并允许用户显式清除。 */
 export function normalizeAiSettings(input = {}, current = {}) {
   const baseUrl = String(input.baseUrl ?? current.baseUrl ?? DEFAULT_AI_SETTINGS.baseUrl).trim().replace(/\/+$/, '');
@@ -24,13 +62,136 @@ export function normalizeAiSettings(input = {}, current = {}) {
   return { baseUrl: parsed.href.replace(/\/+$/, ''), model, apiKey };
 }
 
-/** 生成可返回给设置页的公开信息，永不包含密钥正文。 */
-export function publicAiSettings(settings) {
+/** 从磁盘 JSON 规范化多供应商仓库，自动兼容旧版单供应商结构并镜像顶层字段。 */
+export function normalizeAiStore(raw) {
+  const providers = [];
+  const seen = new Set();
+  if (Array.isArray(raw?.providers)) {
+    for (const item of raw.providers) {
+      try {
+        const norm = normalizeAiSettings(item, DEFAULT_AI_SETTINGS);
+        const id = isSafeProviderId(item?.id?.trim()) && !seen.has(item.id.trim())
+          ? item.id.trim()
+          : nextProviderId(providers);
+        seen.add(id);
+        const name = typeof item?.name === 'string' && item.name.trim()
+          ? item.name.trim().slice(0, 60)
+          : inferProviderName(norm.baseUrl);
+        providers.push({ id, name, ...norm });
+      } catch {}
+    }
+  }
+  if (!providers.length) {
+    let single;
+    try { single = normalizeAiSettings(raw || {}, DEFAULT_AI_SETTINGS); }
+    catch { single = { ...DEFAULT_AI_SETTINGS }; }
+    providers.push({ id: DEFAULT_PROVIDER_ID, name: inferProviderName(single.baseUrl), ...single });
+  }
+  const activeId = typeof raw?.activeProviderId === 'string' && providers.some(p => p.id === raw.activeProviderId)
+    ? raw.activeProviderId
+    : providers[0].id;
+  const active = providers.find(p => p.id === activeId) || providers[0];
   return {
-    baseUrl: settings.baseUrl,
-    model: settings.model,
-    hasApiKey: Boolean(settings.apiKey),
-    configured: Boolean(settings.baseUrl && settings.model),
+    baseUrl: active.baseUrl,
+    model: active.model,
+    apiKey: active.apiKey,
+    activeProviderId: active.id,
+    providers,
+  };
+}
+
+/** 新增或更新供应商配置；兼容未传 providerId 的旧版单供应商写入。 */
+export function upsertAiProvider(store, input = {}, { requireModel = true } = {}) {
+  const next = normalizeAiStore(store);
+  const providers = next.providers.map(p => ({ ...p }));
+  const requestedId = typeof input.providerId === 'string' ? input.providerId.trim() : '';
+  const forceCreate = input.create === true;
+  const activate = input.activate;
+  const idx = forceCreate
+    ? -1
+    : requestedId
+      ? providers.findIndex(p => p.id === requestedId)
+      : Math.max(0, providers.findIndex(p => p.id === next.activeProviderId));
+  const baseline = idx >= 0 ? providers[idx] : DEFAULT_AI_SETTINGS;
+  const norm = normalizeAiSettings(input, baseline);
+  if (requireModel && !norm.model) throw new Error('请填写模型名称');
+  const suppliedName = typeof input.name === 'string' && input.name.trim() ? input.name.trim() : '';
+  if (suppliedName.length > 60) throw new Error('供应商名称不能超过 60 个字符');
+
+  let activeProviderId = next.activeProviderId;
+  if (idx >= 0) {
+    const prevInferred = inferProviderName(providers[idx].baseUrl);
+    const nextName = suppliedName
+      || (!providers[idx].name || providers[idx].name === prevInferred ? inferProviderName(norm.baseUrl) : providers[idx].name);
+    providers[idx] = { ...providers[idx], name: nextName, ...norm };
+    if (activate === true) activeProviderId = providers[idx].id;
+  } else {
+    if (providers.length >= 32) throw new Error('最多支持保存 32 个供应商配置');
+    const newId = isSafeProviderId(requestedId) && !providers.some(p => p.id === requestedId)
+      ? requestedId
+      : nextProviderId(providers);
+    providers.push({ id: newId, name: suppliedName || inferProviderName(norm.baseUrl), ...norm });
+    if (activate !== false) activeProviderId = newId;
+  }
+  return normalizeAiStore({ activeProviderId, providers });
+}
+
+export function selectAiProvider(store, providerId) {
+  const next = normalizeAiStore(store);
+  const id = String(providerId || '').trim();
+  if (!next.providers.some(p => p.id === id)) throw new Error('找不到指定的供应商配置');
+  return normalizeAiStore({ activeProviderId: id, providers: next.providers });
+}
+
+export function deleteAiProvider(store, providerId) {
+  const next = normalizeAiStore(store);
+  const id = String(providerId || '').trim();
+  if (next.providers.length <= 1) throw new Error('至少需要保留一个供应商配置');
+  const providers = next.providers.filter(p => p.id !== id);
+  if (providers.length === next.providers.length) throw new Error('找不到指定的供应商配置');
+  const activeProviderId = next.activeProviderId === id ? providers[0].id : next.activeProviderId;
+  return normalizeAiStore({ activeProviderId, providers });
+}
+
+export function providerPreviewSettings(store, input = {}) {
+  const next = normalizeAiStore(store);
+  const pid = typeof input.providerId === 'string' ? input.providerId.trim() : '';
+  const baseline = input.create === true
+    ? DEFAULT_AI_SETTINGS
+    : pid
+      ? (next.providers.find(p => p.id === pid) || DEFAULT_AI_SETTINGS)
+      : next;
+  return modelDiscoverySettings(input, baseline);
+}
+
+/** 生成可返回给设置页的公开信息，永不包含密钥正文；传入旧版单供应商对象时保持精简结构兼容既有单测。 */
+export function publicAiSettings(settingsOrStore) {
+  if (!Array.isArray(settingsOrStore?.providers)) {
+    return {
+      baseUrl: settingsOrStore.baseUrl,
+      model: settingsOrStore.model,
+      hasApiKey: Boolean(settingsOrStore.apiKey),
+      configured: Boolean(settingsOrStore.baseUrl && settingsOrStore.model),
+    };
+  }
+  const store = normalizeAiStore(settingsOrStore);
+  const active = store.providers.find(p => p.id === store.activeProviderId) || store.providers[0];
+  return {
+    baseUrl: active.baseUrl,
+    model: active.model,
+    hasApiKey: Boolean(active.apiKey),
+    configured: Boolean(active.baseUrl && active.model),
+    activeProviderId: active.id,
+    activeProviderName: active.name,
+    providers: store.providers.map(p => ({
+      id: p.id,
+      name: p.name,
+      baseUrl: p.baseUrl,
+      model: p.model,
+      hasApiKey: Boolean(p.apiKey),
+      configured: Boolean(p.baseUrl && p.model),
+      isActive: p.id === active.id,
+    })),
   };
 }
 

@@ -14,11 +14,29 @@ import { apply } from '../src/host/index.ts';
 import { readAllConfig } from '../src/host/config.ts';
 import { createStandaloneContext, createStandaloneLogger } from '../src/standalone/context.ts';
 import { createRequestListener } from '../src/standalone/server.ts';
-import { assistantMessages, createApiLlm, fetchApiModels, modelDiscoverySettings, normalizeAiSettings, publicAiSettings } from './api-llm.mjs';
+import {
+  assistantMessages,
+  createApiLlm,
+  deleteAiProvider,
+  fetchApiModels,
+  normalizeAiStore,
+  providerPreviewSettings,
+  publicAiSettings,
+  selectAiProvider,
+  upsertAiProvider,
+} from './api-llm.mjs';
 import {
   DEFAULT_APP_SETTINGS,
   normalizeAppSettings,
 } from './app-settings.mjs';
+import {
+  clearAssistantHistory,
+  deleteAssistantHistorySession,
+  isValidSessionId,
+  readAssistantHistory,
+  recordAssistantHistoryTurn,
+  trimAssistantHistory,
+} from './assistant-history.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const VERSION = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
@@ -34,6 +52,7 @@ const USER = path.join(DATA, 'dsh-pet');
 const INSTANCE = path.join(DATA, 'instance.json');
 const AI_SETTINGS = path.join(DATA, 'ai-settings.json');
 const APP_SETTINGS = path.join(DATA, 'preferences.json');
+const ASSISTANT_HISTORY = path.join(DATA, 'assistant-history.json');
 const autostart = createAutostart({ root: ROOT, packaged: PACKAGED_ELECTRON, execPath: process.execPath });
 
 /** 快捷问答四种模式的系统提示词（预设参考 cherry-studio 快捷助手的翻译/总结/解释）。 */
@@ -74,23 +93,31 @@ function prepareConfig() {
   }
 }
 
-/** 读取用户自建接口设置；文件损坏时回退默认值，密钥始终只留在本机。 */
-function readAiSettings() {
+/** 读取用户多供应商配置仓库；文件损坏时回退默认值，密钥始终只留在本机。 */
+function readAiStore() {
   try {
-    return normalizeAiSettings(JSON.parse(readFileSync(AI_SETTINGS, 'utf8')));
+    return normalizeAiStore(JSON.parse(readFileSync(AI_SETTINGS, 'utf8')));
   } catch {
-    return { ...normalizeAiSettings({}), apiKey: '' };
+    return normalizeAiStore({});
   }
 }
 
-/** 原子保存接口设置，并把文件权限收紧到仅当前用户可读写。 */
-function writeAiSettings(input) {
-  const settings = normalizeAiSettings(input, readAiSettings());
+function readAiSettings() {
+  return readAiStore();
+}
+
+/** 原子保存多供应商仓库，并把文件权限收紧到仅当前用户可读写。 */
+function writeAiStore(store) {
+  const normalized = normalizeAiStore(store);
   const temporary = AI_SETTINGS + '.tmp';
-  writeFileSync(temporary, JSON.stringify(settings, null, 2) + '\n', { mode: 0o600 });
+  writeFileSync(temporary, JSON.stringify(normalized, null, 2) + '\n', { mode: 0o600 });
   chmodSync(temporary, 0o600);
   renameSync(temporary, AI_SETTINGS);
-  return settings;
+  return normalized;
+}
+
+function writeAiSettings(input, options) {
+  return writeAiStore(upsertAiProvider(readAiStore(), input, options));
 }
 
 /** 读取桌面设置；旧版 preferences.json 中的未知字段会继续保留。 */
@@ -163,6 +190,7 @@ async function main() {
   let closing = false;
   let server;
   let appSettings = readAppSettings();
+  let assistantSession = { id: null, mode: 'ask', turns: [] };
   const helperToken = randomBytes(24).toString('hex');
   process.env.DAFEIYU_HELPER_TOKEN = helperToken;
   let shortcutControl = null;
@@ -296,38 +324,57 @@ async function main() {
         res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=3600' });
         res.end(await readFile(path.join(ROOT, 'assets/logo.png')));
       } else if (url.pathname === '/desktop/ai' && req.method === 'GET') {
-        json(res, 200, publicAiSettings(readAiSettings()));
+        json(res, 200, publicAiSettings(readAiStore()));
+      } else if (url.pathname === '/desktop/ai/providers/select' && req.method === 'POST') {
+        const input = await body(req);
+        const store = writeAiStore(selectAiProvider(readAiStore(), input.providerId));
+        json(res, 200, publicAiSettings(store));
+      } else if (url.pathname === '/desktop/ai/providers/delete' && req.method === 'POST') {
+        const input = await body(req);
+        const store = writeAiStore(deleteAiProvider(readAiStore(), input.providerId));
+        json(res, 200, publicAiSettings(store));
       } else if (url.pathname === '/desktop/ai/models' && ['GET', 'POST'].includes(req.method)) {
-        // GET 使用已保存接口；POST 只预览表单配置，不保存模型或密钥。
-        const input = req.method === 'POST' ? await body(req) : {};
-        const settings = modelDiscoverySettings(input, readAiSettings());
+        // GET 使用已保存接口（可传 ?providerId）；POST 只预览表单配置，不保存模型或密钥。
+        const store = readAiStore();
+        let settings;
+        let providerId = store.activeProviderId;
+        if (req.method === 'POST') {
+          const input = await body(req);
+          settings = providerPreviewSettings(store, input);
+          if (typeof input.providerId === 'string' && input.providerId.trim()) providerId = input.providerId.trim();
+        } else {
+          const pid = url.searchParams.get('providerId')?.trim();
+          const target = pid ? store.providers.find(p => p.id === pid) : store;
+          if (!target) { json(res, 404, { error: '找不到指定的供应商配置' }); return; }
+          settings = target;
+          if (pid) providerId = pid;
+        }
         const controller = new AbortController();
         const cancel = () => controller.abort();
         res.once('close', cancel);
         try {
           const models = await fetchApiModels(settings, { signal: controller.signal });
-          json(res, 200, { models, baseUrl: settings.baseUrl });
+          json(res, 200, { models, baseUrl: settings.baseUrl, providerId });
         } catch (error) {
           if (!res.destroyed) json(res, 400, { error: error.message });
         } finally { res.off('close', cancel); }
       } else if (url.pathname === '/desktop/ai/model' && req.method === 'POST') {
-        // 只改模型；旧接口的迟到选择不能覆盖用户刚保存的新接口。
+        // 只改模型（可选同时切换供应商）；旧接口的迟到选择不能覆盖用户刚保存的新接口。
         const input = await body(req);
-        const current = readAiSettings();
-        if (input.baseUrl !== current.baseUrl) { json(res, 409, { error: '接口配置已变化，请重新获取模型列表' }); return; }
+        const store = readAiStore();
+        const pid = typeof input.providerId === 'string' && input.providerId.trim() ? input.providerId.trim() : store.activeProviderId;
+        const target = store.providers.find(p => p.id === pid);
+        if (!target || input.baseUrl !== target.baseUrl) { json(res, 409, { error: '接口配置已变化，请重新获取模型列表' }); return; }
         if (typeof input.model !== 'string' || !input.model.trim()) { json(res, 400, { error: '请选择或输入模型 ID' }); return; }
-        const settings = writeAiSettings({ model: input.model });
-        json(res, 200, publicAiSettings(settings));
+        const updated = writeAiSettings({ providerId: target.id, model: input.model, activate: true });
+        json(res, 200, publicAiSettings(updated));
       } else if (url.pathname === '/desktop/ai' && req.method === 'POST') {
         const input = await body(req);
-        // 先验证再落盘，模型为空时不能吞掉用户原有配置。
-        const normalized = normalizeAiSettings(input, readAiSettings());
-        if (!normalized.model) { json(res, 400, { error: '请填写模型名称' }); return; }
-        const settings = writeAiSettings(input);
-        json(res, 200, publicAiSettings(settings));
+        const updated = writeAiSettings(input, { requireModel: input.clearApiKey !== true });
+        json(res, 200, publicAiSettings(updated));
       } else if (url.pathname === '/desktop/ai/test' && req.method === 'POST') {
         const input = await body(req);
-        const settings = normalizeAiSettings(input, readAiSettings());
+        const settings = providerPreviewSettings(readAiStore(), input);
         if (!settings.model) { json(res, 400, { error: '请填写模型名称' }); return; }
         json(res, 200, await llm.test(settings));
       } else if (url.pathname === '/desktop/app-settings' && req.method === 'GET') {
@@ -360,7 +407,11 @@ async function main() {
           try {
             // 系统登录项成功应用后再保存设置；失败时保留原配置和快捷键。
             if (changingAutostart) autostart.apply(next.autostartEnabled);
+            const prevHistoryLimit = appSettings.assistantHistoryLimit;
             appSettings = writeAppSettings(next);
+            if (appSettings.assistantHistoryLimit !== prevHistoryLimit) {
+              trimAssistantHistory(ASSISTANT_HISTORY, appSettings.assistantHistoryLimit);
+            }
           } catch (error) {
             if (changingAutostart && autostart.isEnabled() !== previousAutostart) {
               try { autostart.apply(previousAutostart); }
@@ -379,6 +430,40 @@ async function main() {
         res.end(await readFile(path.join(ROOT, 'desktop/assistant.html')));
       } else if (url.pathname === '/desktop/open-assistant' && req.method === 'POST') {
         openAssistant(); json(res, 200, { ok: true });
+      } else if (url.pathname === '/desktop/assistant/session' && req.method === 'GET') {
+        json(res, 200, assistantSession);
+      } else if (url.pathname === '/desktop/assistant/session/clear' && req.method === 'POST') {
+        assistantSession = { id: null, mode: assistantSession.mode, turns: [] };
+        json(res, 200, { ok: true });
+      } else if (url.pathname === '/desktop/assistant/history' && req.method === 'GET') {
+        const limit = appSettings.assistantHistoryLimit;
+        const store = readAssistantHistory(ASSISTANT_HISTORY, limit);
+        json(res, 200, { limit, sessions: store.sessions });
+      } else if (url.pathname === '/desktop/assistant/history/select' && req.method === 'POST') {
+        const input = await body(req);
+        const id = typeof input.id === 'string' ? input.id.trim() : '';
+        if (!isValidSessionId(id)) { json(res, 400, { error: '历史会话 ID 无效' }); return; }
+        const store = readAssistantHistory(ASSISTANT_HISTORY, appSettings.assistantHistoryLimit);
+        const found = store.sessions.find(s => s.id === id);
+        if (!found) { json(res, 404, { error: '找不到指定的历史对话' }); return; }
+        assistantSession = {
+          id: found.id,
+          mode: found.mode,
+          turns: found.turns.map(t => ({ question: t.question, model: t.model, mode: t.mode, status: 'done', answer: t.answer })),
+        };
+        json(res, 200, { session: found });
+      } else if (url.pathname === '/desktop/assistant/history/delete' && req.method === 'POST') {
+        const input = await body(req);
+        const id = typeof input.id === 'string' ? input.id.trim() : '';
+        if (!isValidSessionId(id)) { json(res, 400, { error: '历史会话 ID 无效' }); return; }
+        const limit = appSettings.assistantHistoryLimit;
+        const store = deleteAssistantHistorySession(ASSISTANT_HISTORY, id, limit);
+        if (assistantSession.id === id) assistantSession.id = null;
+        json(res, 200, { limit, sessions: store.sessions });
+      } else if (url.pathname === '/desktop/assistant/history/clear' && req.method === 'POST') {
+        clearAssistantHistory(ASSISTANT_HISTORY);
+        assistantSession.id = null;
+        json(res, 200, { limit: appSettings.assistantHistoryLimit, sessions: [] });
       } else if (url.pathname === '/desktop/assistant/ask' && req.method === 'POST') {
         const input = await body(req);
         const text = typeof input.text === 'string' ? input.text.trim().slice(0, 8000) : '';
@@ -386,10 +471,30 @@ async function main() {
         const mode = typeof input.mode === 'string' && Object.hasOwn(ASSISTANT_PROMPTS, input.mode) ? input.mode : 'ask';
         if (!text) { json(res, 400, { error: '请输入内容后再提问' }); return; }
         const messages = assistantMessages(input.history, text);
-        if (!readAiSettings().model) { json(res, 400, { error: '请先在桌宠设置中配置 AI 模型' }); return; }
+        const currentModel = readAiSettings().model;
+        if (!currentModel) { json(res, 400, { error: '请先在桌宠设置中配置 AI 模型' }); return; }
+        const requestedSessionId = typeof input.sessionId === 'string' && isValidSessionId(input.sessionId.trim()) ? input.sessionId.trim() : null;
         // 提示模型使用可渲染的 Markdown，避免公式和代码被包成普通文字。
         const system = ASSISTANT_PROMPTS[mode] + '\n请使用 Markdown 排版；数学公式用 $...$ 或 $$...$$，代码使用注明语言的围栏代码块。不要把整条回答包进一个代码块。';
-        await sendAssistantResponse(req, res, llm, { system, messages, stream: input.stream === true });
+        await sendAssistantResponse(req, res, llm, {
+          system,
+          messages,
+          stream: input.stream === true,
+          onComplete: reply => {
+            const sid = recordAssistantHistoryTurn(ASSISTANT_HISTORY, appSettings.assistantHistoryLimit, {
+              sessionId: requestedSessionId || assistantSession.id,
+              mode,
+              model: currentModel,
+              question: text,
+              answer: reply,
+            });
+            assistantSession.id = sid;
+            assistantSession.mode = mode;
+            assistantSession.turns.push({ question: text, model: currentModel, mode, status: 'done', answer: reply });
+            if (assistantSession.turns.length > 50) assistantSession.turns.splice(0, assistantSession.turns.length - 50);
+            return { sessionId: sid };
+          },
+        });
       } else if (url.pathname === '/desktop/preferences' && req.method === 'POST') {
         const input = await body(req);
         if (!Number.isInteger(input.whisperSec) || input.whisperSec < 30 || input.whisperSec > 86400) {
