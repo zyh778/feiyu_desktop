@@ -38,7 +38,7 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
       - name: Run Rust workspace tests
-        run: cargo test --workspace
+        run: cargo test --release --workspace
       - name: Build Windows amd64 release binary
         run: cargo build --release --bin dafeiyu
       - name: Ensure WebView2Loader.dll alongside binary
@@ -96,7 +96,7 @@ jobs:
           targets: x86_64-unknown-linux-gnu
       - uses: Swatinem/rust-cache@v2
       - name: Run Rust workspace tests
-        run: cargo test --workspace
+        run: cargo test --release --workspace
       - name: Build Linux amd64 release binary
         run: cargo build --release --bin dafeiyu
       - name: Verify binary and API integration

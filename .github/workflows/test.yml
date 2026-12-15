@@ -2,6 +2,8 @@ name: Test
 
 on:
   push:
+    branches:
+      - '**'
   pull_request:
 
 concurrency:
@@ -60,7 +62,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run Rust workspace tests
-        run: cargo test --workspace
+        run: cargo test --release --workspace
       - name: Build Rust release binary
         run: cargo build --release --bin dafeiyu
       - name: Verify Rust binary and API integration (Linux)
