@@ -43,17 +43,17 @@
 ### 桌宠交互与陪伴
 - **基础交互**：左键拖拽移动、甩出触发物理回弹、轻点触发随机反馈；右键菜单可按分类点播全部 106 个动作。
 - **休息模式**：右键或设置页点击「让桌宠休息」进入小憩动画，暂停随机动作、漫游与自动碎碎念；轻点桌宠或点击「唤醒桌宠」恢复（休息不影响快捷问答）。
-- **碎碎念与气泡**：默认开启 AI 自动碎碎念（每 300 秒一次，可自定义间隔或关闭），也可手动触发「现在说一句」；点击说话气泡可柔和收起，调用失败直接提示真实原因。
-- **系统托盘与自启**：桌宠与设置窗不占用任务栏/Dock，统一通过系统托盘管理；设置页支持「登录系统后自动启动」（Windows 写入当前用户启动文件夹 `.lnk`，Linux 写入 `~/.config/autostart/dafeiyu.desktop`）。
+- **碎碎念与气泡**：默认开启 AI 自动碎碎念（每 300 秒一次，可自定义间隔、关闭或开关「碎碎念随机配表情包」），也可手动触发「现在说一句」、发送自定义气泡台词，或展开设置页「表情包图库（27 张）」一键发送配图气泡；点击说话气泡可柔和收起，调用失败直接提示真实原因。
+- **系统托盘与自启**：桌宠与设置窗不占用任务栏/Dock，统一通过系统托盘管理（支持打开设置、快捷问答、桌宠聊天、现在碎碎念一句、让桌宠休息/唤醒、回到初始位置、显示/隐藏联动）；设置页支持「登录系统后自动启动」（Windows 写入当前用户启动文件夹 `.lnk`，Linux 写入 `~/.config/autostart/dafeiyu.desktop`）。
 
 ### 快捷问答与聊天历史
 - **随时唤起**：按全局快捷键 **Ctrl+Alt+空格**（macOS 为 `Command+Alt+空格`）或通过右键/托盘打开，始终在当前鼠标所在屏幕居中显示；支持拖动标题栏、四边/四角缩放（最大高度不超过半屏）、图钉置顶常驻，未固定时点击外部自动隐藏，`Esc` 或关闭按钮结束当前对话。
 - **五种模式与多轮追问**：左下角可切换 **问答 / 翻译 / 总结 / 解释 / 桌宠聊天**；`Enter` 发送、`Shift+Enter` 换行（中文输入法确认候选词不误发）。追问自动携带最近 6 轮已完成上下文，支持随时「停止生成」，生成期间可提前输入下一问草稿。
 - **富文本排版与复制**：全离线支持 Markdown 标题、表格、嵌套列表、代码块语法高亮及 KaTeX 公式（`$...$`、`$$...$$`、`\(...\)`、`\[...\]`），不访问任何外部 CDN；代码块与回答均支持一键复制。
 - **聊天历史记录**：
-  - 点击快捷问答标题栏的 **时钟（聊天历史）图标** 打开历史面板，查看最近保存的对话列表（标题、模式、轮数、时间、模型）。
-  - 点击任意历史记录即可加载回窗口继续追问；支持在面板内新建对话、删除单条记录或二次确认清空全部历史。
-  - 在设置页 **外观、快捷键与行为 → 快捷问答历史记录次数** 可自定义保留条数（默认 `20`，范围 `0`–`100`；设为 `0` 关闭记录，下调上限时立即按新上限裁剪）。
+  - 点击快捷问答标题栏的 **时钟（聊天历史）图标**（或按 `Ctrl+H`）打开历史面板，查看最近保存的对话列表（标题、模式、轮数、时间、模型），支持关键词搜索与按模式（全部 / 问答 / 翻译 / 总结 / 解释 / 桌宠）筛选。
+  - 点击任意历史记录即可加载回窗口继续追问；支持整段对话一键 Markdown 复制、重新生成上一条回答、在面板内新建对话、删除单条记录或二次确认清空全部历史。
+  - 在设置页 **快捷键与聊天历史** 可自定义保留条数（默认 `20`，范围 `0`–`100`；设为 `0` 关闭记录，下调上限时立即按新上限裁剪），也可导出 / 导入脱敏 JSON 配置备份（不包含任何 API 密钥）。
 
 ### 多 AI 供应商与模型切换
 - 在设置页「AI 供应商」可添加、编辑、切换和删除多个 OpenAI 兼容接口（支持 DeepSeek、OpenAI、OpenRouter、硅基流动、Ollama 本地等），点击「获取模型」可预览 `/models` 目录，也可手动输入模型 ID 并一键测试连接。
@@ -105,9 +105,13 @@ cargo build --release --bin dafeiyu
 DAFEIYU_RUST_BIN="$PWD/target/release/dafeiyu" node desktop/api-integration-runner.mjs
 ```
 
-Windows PowerShell 下验证 Rust 产物：
+Windows PowerShell 下验证 Rust 产物（若未安装 MSVC Build Tools，可临时将 WinLibs GCC `mingw64\bin` 置于 `PATH` 首位并使用 `stable-x86_64-pc-windows-gnu` 编译）：
 
 ```powershell
+$winlibs = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\mingw64\bin"
+$env:PATH = "$winlibs;$env:PATH"
+cargo +stable-x86_64-pc-windows-gnu test --release --workspace
+cargo +stable-x86_64-pc-windows-gnu build --release --bin dafeiyu
 .\target\release\dafeiyu.exe --check
 .\target\release\dafeiyu.exe --poc-smoke
 $env:DAFEIYU_RUST_BIN = "$PWD\target\release\dafeiyu.exe"
@@ -149,6 +153,16 @@ npm run package:all  # 同时构建 Windows 与 Debian 产物
 ---
 
 ## 版本记录
+
+### 2.0.0-alpha.3（托盘与表情包联动、历史检索与脱敏备份）
+- 升级系统托盘菜单：新增「现在碎碎念一句」「让桌宠休息 / 唤醒桌宠」「回到初始位置」，并实时同步休眠禁用状态与显示/隐藏菜单项；修复最小化设置窗无法从托盘或菜单恢复的问题。
+- 补齐广播配图与静态图片路由 parity：Rust 服务端支持 `/dsh-pet-7340/pic/memes/<file>` 及 `POST /dsh-pet-7340/broadcast` 可选 `image` 参数校验（严格池校验与防路径穿越），补齐 `post_pet_chat` 长度与空模型前置校验并移除重复配置读取。
+- 设置页新增「碎碎念随机配表情包」开关、27 张表情包图库预览抽屉（懒加载，点击直接发气泡）、内联未保存变更确认栏（替代阻塞式 `confirm()`）、克隆供应商（不复制密钥）以及脱敏配置备份导出 / 导入。
+- 快捷问答历史面板新增关键词搜索与模式筛选胶囊（全部 / 问答 / 翻译 / 总结 / 解释 / 桌宠），并支持分层 `Esc` 先清空检索再关闭面板。
+
+### 2.0.0-alpha.2（HIG / Material 3 UI 重构与跨端 bug 修复）
+- 基于 Apple HIG Layout 与 Material Design 3 Canonical Layouts 重构设置页（Harbor Porcelain / Deep Abyss Slate、4 断点自适应、滚动高亮导航、动作库分类/收藏/最近使用筛选、自定义气泡、双步退出确认与脱敏诊断复制）与快捷问答浮窗（平面无嵌套弹层、首页快捷模式胶囊、紧凑输入框、Markdown 整段复制、重试生成）。
+- 修复 Rust 流式中文 UTF-8 分包解码、CRLF/EOF SSE 解析、双层 `memory.json` 兼容读写、本地回环地址自动绕过系统代理、快捷键 Shift 校验、桌宠聊天模式 parity、同行 `$$...$$` 公式渲染及 Linux GTK/X11 原生画布边界修复。
 
 ### 2.0.0-alpha.1（Rust 原生混合架构与快捷问答升级）
 - 新增 Rust 原生混合单进程桌面客户端（`crates/`），内置纯 Rust VP9+Alpha 解码、字体渲染、Win32/X11 原生透明窗口、原生级联右键菜单、系统托盘、动态全局快捷键及 axum 本地 HTTP/SSE 服务。
