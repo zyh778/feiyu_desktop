@@ -41,8 +41,8 @@ export function captureShortcut(event, platform = 'win32') {
   if (event.altKey) modifiers.push('Alt');
   if (event.shiftKey) modifiers.push('Shift');
   if (event.metaKey) modifiers.push(platform === 'darwin' ? 'Command' : 'Super');
-  if (!/^F\d+$/.test(main) && modifiers.length === 0) {
-    return { state: 'error', error: '字母、数字和功能键需要至少一个修饰键。' };
+  if (!/^F\d+$/.test(main) && !modifiers.some(modifier => modifier !== 'Shift')) {
+    return { state: 'error', error: '字母、数字和常用键需要搭配 Ctrl、Alt 或 Win/Cmd（不能仅用 Shift），F1–F24 可单独使用。' };
   }
   return { state: 'captured', shortcut: [...modifiers, main].join('+') };
 }

@@ -33,9 +33,20 @@ markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => 
   return renderer.renderToken(tokens, index, options);
 };
 
+/** 规范化正文中的同行块级公式（如“公式：$$x^2$$”），避免 KaTeX 插件仅识别独占行而原样输出美元符。 */
+function normalizeInlineDisplayMath(source) {
+  const parts = String(source).split(/(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)/g);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part;
+      return part.replace(/([^\n\s$])([ \t]*\$\$[^\n$]+?\$\$)/g, '$1\n\n$2').replace(/(\$\$[^\n$]+?\$\$)[ \t]*([^\n\s$])/g, '$1\n\n$2');
+    })
+    .join('');
+}
+
 /** 容忍流式回答中尚未闭合的公式或围栏，后续内容到达时重新解析即可。 */
 export function renderMarkdown(text) {
-  return markdown.render(String(text));
+  return markdown.render(normalizeInlineDisplayMath(text));
 }
 
 const copyTimers = new WeakMap();

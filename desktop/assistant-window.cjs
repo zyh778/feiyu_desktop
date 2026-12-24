@@ -13,7 +13,7 @@ app.setPath('userData', path.join(process.env.DAFEIYU_DATA_DIR || app.getPath('a
 /** 页面只允许加载本机宿主；所有窗口控制只接受本窗口的主 frame。 */
 app.whenReady().then(() => {
   const url = process.argv[2];
-  if (!/^http:\/\/127\.0\.0\.1:\d+\/desktop\/assistant$/.test(url || '')) return app.quit();
+  if (!/^http:\/\/127\.0\.0\.1:\d+\/desktop\/assistant(?:\?mode=(?:ask|translate|summary|explain|pet))?$/.test(url || '')) return app.quit();
   const window = new BrowserWindow({
     width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT, minWidth: MIN_WIDTH, minHeight: MIN_HEIGHT,
     frame: false, transparent: true, resizable: true, maximizable: false, fullscreenable: false,
@@ -96,7 +96,13 @@ app.whenReady().then(() => {
   });
   ipcMain.on('assistant:close', event => { if (trusted(event)) window.close(); });
   window.webContents.on('before-input-event', (event, input) => {
-    if (input.type === 'keyDown' && input.key === 'Escape') { event.preventDefault(); window.close(); }
+    if (input.type === 'keyDown' && input.key === 'Escape') {
+      // 交由页面先关闭打开的面板或停止流式生成；空闲状态下由页面调用 bridge.close() 关闭窗口。
+      event.preventDefault();
+      void window.webContents.executeJavaScript('typeof window.__dafeiyuHandleEscape === "function" ? window.__dafeiyuHandleEscape() : false').then(handled => {
+        if (!handled && !window.isDestroyed()) window.close();
+      }).catch(() => { if (!window.isDestroyed()) window.close(); });
+    }
   });
   // Markdown 文档链接交给系统浏览器，不在问答窗口内打开外部页面。
   window.webContents.setWindowOpenHandler(({ url: target }) => {
@@ -105,7 +111,7 @@ app.whenReady().then(() => {
   });
   window.webContents.on('will-navigate', (event, target) => { if (target !== url) event.preventDefault(); });
   /** 每次唤起在鼠标所在屏幕工作区居中，保留默认或用户手动调整的尺寸和原有问答。 */
-  const show = () => {
+  const show = mode => {
     if (window.isDestroyed()) return;
     const sample = pointer?.read();
     const cursor = sample ? screen.screenToDipPoint({ x: sample.x, y: sample.y }) : screen.getCursorScreenPoint();
@@ -114,9 +120,12 @@ app.whenReady().then(() => {
     window.setBounds(centerInWorkArea(window.getBounds(), area), false);
     window.show();
     window.focus();
-    window.webContents.send('assistant:shown');
+    window.webContents.send('assistant:shown', mode);
   };
-  process.on('message', message => { if (message === 'focus-assistant') show(); });
+  process.on('message', message => {
+    if (message === 'focus-assistant') show();
+    else if (message && message.type === 'focus-assistant') show(message.mode);
+  });
   window.once('ready-to-show', show);
   void window.loadURL(url);
 });

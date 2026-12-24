@@ -15,11 +15,15 @@ test('按键录入输出 Electron 规范并按平台映射 Meta', () => {
   assert.deepEqual(captureShortcut(key('F8')), { state: 'captured', shortcut: 'F8' });
 });
 
-test('修饰键等待主键，退格清空，普通裸字母拒绝', () => {
+test('修饰键等待主键，退格清空，普通裸字母与仅 Shift 组合拒绝', () => {
   assert.deepEqual(captureShortcut(key('Control')), { state: 'pending' });
   assert.deepEqual(captureShortcut(key('Backspace')), { state: 'captured', shortcut: '', cleared: true });
   assert.deepEqual(captureShortcut(key('Delete', { ctrlKey: true, altKey: true })), { state: 'captured', shortcut: 'Control+Alt+Delete' });
   assert.equal(captureShortcut(key('a')).state, 'error');
+  assert.equal(captureShortcut(key('Q', { shiftKey: true })).state, 'error');
+  assert.equal(captureShortcut(key(' ', { shiftKey: true })).state, 'error');
+  assert.deepEqual(captureShortcut(key('Q', { ctrlKey: true, shiftKey: true })), { state: 'captured', shortcut: 'Control+Shift+Q' });
+  assert.deepEqual(captureShortcut(key('F8', { shiftKey: true })), { state: 'captured', shortcut: 'Shift+F8' });
   assert.equal(captureShortcut(key('Unidentified', { ctrlKey: true })).state, 'error');
 });
 

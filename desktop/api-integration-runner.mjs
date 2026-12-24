@@ -311,6 +311,18 @@ try {
   results.push({ name: '历史保留次数设为 0 时不记录新对话', ok: histDisabled.limit === 0 && histDisabled.sessions.length === 0 });
   await request(instance.port, '/desktop/app-settings', 'POST', { assistantHistoryLimit: 20 });
 
+  // 快捷问答「桌宠聊天」模式：验证人设、记忆落盘与跨端兼容结构
+  const petAsk = await request(instance.port, '/desktop/assistant/ask', 'POST', { text: '今天想吃火锅', mode: 'pet', sessionId: 'pet-mem-1' });
+  const petMemRaw = JSON.parse(await readFile(path.join(data, 'dsh-pet', 'memory.json'), 'utf8'));
+  const petMemList = petMemRaw?.main?.dafeiyu?.messages || petMemRaw?.dafeiyu || [];
+  results.push({
+    name: '快捷问答桌宠聊天模式写入兼容记忆',
+    ok: Boolean(petAsk.reply) && received.at(-1).body.messages[0].role === 'system'
+      && received.at(-1).body.messages[0].content.includes('大肥鱼')
+      && Array.isArray(petMemList) && petMemList.some(m => m.role === 'user' && m.content === '今天想吃火锅')
+      && (rustBin ? true : Array.isArray(petMemRaw?.main?.dafeiyu?.messages)),
+  });
+
   const cleared = await request(instance.port, '/desktop/ai', 'POST', {
     baseUrl: apiBase,
     model: 'integration-model',

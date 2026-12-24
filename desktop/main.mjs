@@ -61,7 +61,42 @@ const ASSISTANT_PROMPTS = {
   translate: '你是翻译助手：把用户提供的文本翻译成中文；若原文本身是中文，则翻译成英文。只输出译文，不附加说明。',
   summary: '你是总结助手：用简洁的中文分点总结用户提供的文本，保留关键信息，不添加原文没有的内容。',
   explain: '你是解释助手：用通俗易懂的中文解释用户提供的概念或文本，必要时举例说明。',
+  pet: '你是大肥鱼，是主人桌面上的Q版蓝发小女仆。自然、温柔、俏皮地回复主人。',
 };
+const PET_MEMORY_FILE = path.join(USER, 'memory.json');
+
+/** 读取桌宠聊天记忆（兼容 Electron 双层 { main: { dafeiyu: { messages } } } 及旧扁平格式）。 */
+function readPetMemory(petId = 'dafeiyu') {
+  try {
+    const parsed = JSON.parse(readFileSync(PET_MEMORY_FILE, 'utf8'));
+    if (Array.isArray(parsed?.main?.[petId]?.messages)) return parsed.main[petId].messages;
+    if (Array.isArray(parsed?.[petId])) return parsed[petId];
+    if (Array.isArray(parsed)) return parsed;
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+/** 原子追加一轮桌宠对话记忆（保持与 src/host/index.ts 相同的双层结构）。 */
+function appendPetMemoryRound(petId, userText, assistantText) {
+  let root = {};
+  try {
+    const parsed = JSON.parse(readFileSync(PET_MEMORY_FILE, 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) root = parsed;
+  } catch {}
+  const list = readPetMemory(petId).slice();
+  const ts = Date.now();
+  list.push({ role: 'user', content: userText, ts }, { role: 'assistant', content: assistantText, ts });
+  if (!root.main || typeof root.main !== 'object' || Array.isArray(root.main)) root.main = {};
+  if (!root.main[petId] || typeof root.main[petId] !== 'object' || Array.isArray(root.main[petId])) root.main[petId] = {};
+  root.main[petId].messages = list;
+  delete root[petId];
+  mkdirSync(USER, { recursive: true });
+  const temp = PET_MEMORY_FILE + '.tmp';
+  writeFileSync(temp, JSON.stringify(root, null, 2) + '\n', { mode: 0o600 });
+  renameSync(temp, PET_MEMORY_FILE);
+}
 const paths = { defaultFile: path.join(ROOT, 'assets/config.jsonc'), userFile: path.join(USER, 'main-config.jsonc'), petDir: path.join(USER, 'pet') };
 
 /** 统一发送本机软件接口响应。 */
@@ -239,16 +274,19 @@ async function main() {
   }
 
   /** 快捷问答使用独立进程，在鼠标所在屏幕中央唤起可拖动、可缩放的小窗。 */
-  function openAssistant() {
+  function openAssistant(mode) {
     if (process.env.DAFEIYU_HEADLESS === '1') return;
+    const validMode = typeof mode === 'string' && Object.hasOwn(ASSISTANT_PROMPTS, mode) ? mode : '';
     // 已有窗口时通过进程消息恢复并聚焦（与设置窗口同一复用语义）。
     if (assistantProcess?.connected && assistantProcess.exitCode === null) {
-      assistantProcess.send('focus-assistant', error => { if (error) logger.error(`问答助手无法聚焦：${error.message}`); });
+      const payload = validMode ? { type: 'focus-assistant', mode: validMode } : 'focus-assistant';
+      assistantProcess.send(payload, error => { if (error) logger.error(`问答助手无法聚焦：${error.message}`); });
       return;
     }
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
-    const child = spawn(process.env.DSH_PET_ELECTRON_PATH, [path.join(ROOT, 'desktop/assistant-window.cjs'), `http://127.0.0.1:${port}/desktop/assistant`], { env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const assistantUrl = `http://127.0.0.1:${port}/desktop/assistant${validMode ? `?mode=${validMode}` : ''}`;
+    const child = spawn(process.env.DSH_PET_ELECTRON_PATH, [path.join(ROOT, 'desktop/assistant-window.cjs'), assistantUrl], { env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
     assistantProcess = child;
     child.on('error', error => logger.error(`问答助手窗口无法启动：${error.message}`));
     child.on('exit', () => { if (assistantProcess === child) assistantProcess = null; });
@@ -429,7 +467,9 @@ async function main() {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         res.end(await readFile(path.join(ROOT, 'desktop/assistant.html')));
       } else if (url.pathname === '/desktop/open-assistant' && req.method === 'POST') {
-        openAssistant(); json(res, 200, { ok: true });
+        let reqMode;
+        try { const input = await body(req); reqMode = input?.mode; } catch {}
+        openAssistant(reqMode); json(res, 200, { ok: true });
       } else if (url.pathname === '/desktop/assistant/session' && req.method === 'GET') {
         json(res, 200, assistantSession);
       } else if (url.pathname === '/desktop/assistant/session/clear' && req.method === 'POST') {
@@ -470,17 +510,36 @@ async function main() {
         // 模式白名单校验（Object.hasOwn 防 constructor 这类原型键）：未知值回落到普通问答
         const mode = typeof input.mode === 'string' && Object.hasOwn(ASSISTANT_PROMPTS, input.mode) ? input.mode : 'ask';
         if (!text) { json(res, 400, { error: '请输入内容后再提问' }); return; }
-        const messages = assistantMessages(input.history, text);
+        const petCfg = readAllConfig(paths).main;
+        const messages = mode === 'pet'
+          ? (() => {
+            const rounds = Number.isInteger(petCfg.chatMemoryRounds) && petCfg.chatMemoryRounds >= 0 ? petCfg.chatMemoryRounds : 5;
+            const mem = rounds > 0 ? readPetMemory('dafeiyu').slice(-rounds * 2) : [];
+            const valid = mem.filter(m => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim());
+            return [...valid.map(m => ({ role: m.role, content: m.content })), { role: 'user', content: text }];
+          })()
+          : assistantMessages(input.history, text);
         const currentModel = readAiSettings().model;
         if (!currentModel) { json(res, 400, { error: '请先在桌宠设置中配置 AI 模型' }); return; }
         const requestedSessionId = typeof input.sessionId === 'string' && isValidSessionId(input.sessionId.trim()) ? input.sessionId.trim() : null;
         // 提示模型使用可渲染的 Markdown，避免公式和代码被包成普通文字。
-        const system = ASSISTANT_PROMPTS[mode] + '\n请使用 Markdown 排版；数学公式用 $...$ 或 $$...$$，代码使用注明语言的围栏代码块。不要把整条回答包进一个代码块。';
+        const system = mode === 'pet'
+          ? `${petCfg.whisperPrompt || ASSISTANT_PROMPTS.pet}\n当前在与主人进行有记忆对话，回复自然简洁。`
+          : ASSISTANT_PROMPTS[mode] + '\n请使用 Markdown 排版；数学公式用 $...$ 或 $$...$$，代码使用注明语言的围栏代码块。不要把整条回答包进一个代码块。';
         await sendAssistantResponse(req, res, llm, {
           system,
           messages,
           stream: input.stream === true,
-          onComplete: reply => {
+          onComplete: async reply => {
+            if (mode === 'pet') {
+              try { appendPetMemoryRound('dafeiyu', text, reply); } catch (e) { logger.warn(`写入桌宠记忆失败：${e.message}`); }
+              try {
+                await fetch(`http://127.0.0.1:${port}/dsh-pet-7340/broadcast?pet=dafeiyu`, {
+                  method: 'POST', headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ text: reply }), signal: AbortSignal.timeout(1500),
+                });
+              } catch {}
+            }
             const sid = recordAssistantHistoryTurn(ASSISTANT_HISTORY, appSettings.assistantHistoryLimit, {
               sessionId: requestedSessionId || assistantSession.id,
               mode,

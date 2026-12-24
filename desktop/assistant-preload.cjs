@@ -7,6 +7,6 @@ contextBridge.exposeInMainWorld('assistantBridge', {
   /** 主进程验证坐标与方向，并夹取最小尺寸和工作区。 */
   resize: input => ipcRenderer.send('assistant:resize', input),
   close: () => ipcRenderer.send('assistant:close'),
-  /** 失焦隐藏后唤起，输入框重新获得键盘焦点。 */
-  onShown: callback => ipcRenderer.on('assistant:shown', () => callback()),
+  /** 失焦隐藏后唤起，输入框重新获得键盘焦点并按需切换模式。 */
+  onShown: callback => ipcRenderer.on('assistant:shown', (_event, mode) => callback(mode)),
 });

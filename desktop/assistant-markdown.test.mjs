@@ -55,6 +55,13 @@ test('模型 HTML、危险链接、恶意语言标记和公式命令不能生成
   assert.doesNotMatch(html, /<script|<img|onclick="|href="javascript:|class="evil"/);
 });
 
+test('正文同行中的 $$...$$ 块级公式也会规范排版，且不破坏代码块或行内代码', () => {
+  const html = renderMarkdown('显存估算：$$M = W \\times H \\times 4$$\n\n`$$raw$$`\n\n```\n公式：$$not_math$$\n```');
+  assert.equal((html.match(/class="katex-display"/g) || []).length, 1);
+  assert.match(html, /<code>\$\$raw\$\$<\/code>/);
+  assert.match(html, /not_math/);
+});
+
 test('公式解析错误显示可读内容，普通货币和行内代码保留原样', () => {
   const html = renderMarkdown('价格 $20 与 $30，代码 `$x$`。\n\n$\\unknowncommand{x}$');
   assert.match(html, /\$20 与 \$30/);
