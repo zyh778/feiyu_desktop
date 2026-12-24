@@ -52,7 +52,8 @@ jobs:
             libdbus-1-dev \
             libx11-dev \
             libxext-dev \
-            libxdo-dev
+            libxdo-dev \
+            xvfb xauth openbox xdotool x11-utils dbus-x11 desktop-file-utils libgl1-mesa-dri
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -79,6 +80,9 @@ jobs:
         run: |
           ./target/release/dafeiyu --check
           DAFEIYU_RUST_BIN="$PWD/target/release/dafeiyu" node desktop/api-integration-runner.mjs
+      - name: Verify Linux menu, WebViews and pet collisions
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- sh desktop/rust-linux-smoke.sh "$PWD/target/release/dafeiyu"
       - name: Verify Rust binary and API integration (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
