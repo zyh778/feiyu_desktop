@@ -99,6 +99,8 @@ try {
     XDG_CONFIG_HOME: path.join(scratch, 'profile'),
     APPDATA: path.join(scratch, 'profile'),
     DAFEIYU_HEADLESS: graphical ? '0' : '1',
+    NO_PROXY: '127.0.0.1,localhost',
+    no_proxy: '127.0.0.1,localhost',
     ...(rustBin ? { DAFEIYU_VERSION_OVERRIDE: expectedVersion } : {}),
   };
   const logs = [];

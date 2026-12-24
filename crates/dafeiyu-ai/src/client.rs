@@ -50,6 +50,7 @@ impl Default for LlmStatus {
 #[derive(Debug, Clone)]
 pub struct ApiLlmClient {
     http: Client,
+    local_http: Client,
     status: Arc<Mutex<LlmStatus>>,
 }
 
@@ -77,9 +78,23 @@ impl ApiLlmClient {
             .redirect(Policy::none())
             .build()
             .expect("build reqwest client");
+        let local_http = Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .build()
+            .expect("build loopback reqwest client");
         Self {
             http,
+            local_http,
             status: Arc::new(Mutex::new(LlmStatus::default())),
+        }
+    }
+
+    fn client_for(&self, url: &Url) -> &Client {
+        if is_loopback_url(url) {
+            &self.local_http
+        } else {
+            &self.http
         }
     }
 
@@ -100,8 +115,8 @@ impl ApiLlmClient {
         };
         url.set_path(&next_path);
 
-        let mut req = self
-            .http
+        let client = self.client_for(&url);
+        let mut req = client
             .get(url)
             .header("accept", "application/json")
             .timeout(Duration::from_secs(15));
@@ -175,8 +190,8 @@ impl ApiLlmClient {
             ],
             "stream": false
         });
-        let mut req = self
-            .http
+        let client = self.client_for(&url);
+        let mut req = client
             .post(url)
             .header("content-type", "application/json")
             .header("accept", "application/json")
@@ -411,8 +426,8 @@ impl ApiLlmClient {
             messages: api_msgs,
             stream: stream_flag,
         };
-        let mut req = self
-            .http
+        let client = self.client_for(&url);
+        let mut req = client
             .post(url)
             .header("content-type", "application/json")
             .header(
@@ -632,6 +647,19 @@ where
     Ok(finished)
 }
 
+fn is_loopback_url(url: &Url) -> bool {
+    match url.host_str() {
+        Some(host) => {
+            let trimmed = host.trim_start_matches('[').trim_end_matches(']');
+            trimmed.eq_ignore_ascii_case("localhost")
+                || trimmed
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        }
+        None => false,
+    }
+}
+
 pub fn completion_url(base_url: &str) -> Result<Url> {
     let mut url = Url::parse(base_url)?;
     let p = url.path().trim_end_matches('/');
@@ -744,6 +772,15 @@ mod tests {
         }
         assert!(completed);
         assert_eq!(collected, "你好，大肥鱼！");
+    }
+
+    #[test]
+    fn detects_loopback_urls_to_bypass_system_proxy() {
+        assert!(is_loopback_url(&Url::parse("http://127.0.0.1:11434/v1").unwrap()));
+        assert!(is_loopback_url(&Url::parse("http://localhost:8080/v1").unwrap()));
+        assert!(is_loopback_url(&Url::parse("http://[::1]:11434/v1").unwrap()));
+        assert!(!is_loopback_url(&Url::parse("https://api.deepseek.com/v1").unwrap()));
+        assert!(!is_loopback_url(&Url::parse("https://api.openai.com/v1").unwrap()));
     }
 
     #[test]
