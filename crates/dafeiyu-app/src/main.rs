@@ -582,18 +582,25 @@ fn main() -> Result<()> {
     let mut pet_sleeping = false;
     let mut pet_menu: Menu = build_pet_context_menu(&raw_config, &all_actions, pet_sleeping);
 
-    // 原生系统托盘（tray-icon）
+    // 原生系统托盘（tray-icon）：补齐碎碎念、休息/唤醒、回到初始位置与显隐状态联动
     let tray_menu = Menu::new();
     let tray_settings = MenuItem::with_id("tray:settings", "打开桌宠设置", true, None);
     let tray_assistant = MenuItem::with_id("tray:assistant", "打开快捷问答", true, None);
     let tray_chat = MenuItem::with_id("tray:chat", "和大肥鱼聊天（有记忆）", true, None);
-    let tray_show = MenuItem::with_id("tray:show", "显示桌宠", true, None);
+    let tray_whisper = MenuItem::with_id("pet:whisper", "现在碎碎念一句", true, None);
+    let tray_sleep = MenuItem::with_id("pet:toggle-sleep", "让桌宠休息", true, None);
+    let tray_reset = MenuItem::with_id("pet:reset-pos", "回到初始位置", true, None);
+    let tray_show = MenuItem::with_id("tray:show", "显示桌宠", false, None);
     let tray_hide = MenuItem::with_id("tray:hide", "隐藏桌宠", true, None);
     let tray_quit = MenuItem::with_id("tray:quit", "退出大肥鱼", true, None);
     let _ = tray_menu.append_items(&[
         &tray_settings,
         &tray_assistant,
         &tray_chat,
+        &PredefinedMenuItem::separator(),
+        &tray_whisper,
+        &tray_sleep,
+        &tray_reset,
         &PredefinedMenuItem::separator(),
         &tray_show,
         &tray_hide,
@@ -718,6 +725,7 @@ fn main() -> Result<()> {
         move |target: &tao::event_loop::EventLoopWindowTarget<AppEvent>,
               slot: &mut Option<ManagedWebView>| {
             if let Some(existing) = slot.as_ref() {
+                existing.window.set_minimized(false);
                 existing.window.set_visible(true);
                 existing.window.set_focus();
                 return;
@@ -1049,6 +1057,8 @@ fn main() -> Result<()> {
                 "pet:toggle-sleep" => {
                     pet_sleeping = !pet_sleeping;
                     server_handle.set_sleeping(pet_sleeping);
+                    tray_sleep.set_text(if pet_sleeping { "唤醒桌宠" } else { "让桌宠休息" });
+                    tray_whisper.set_enabled(!pet_sleeping);
                     pet_menu = build_pet_context_menu(&raw_config, &all_actions, pet_sleeping);
                     if pet_sleeping {
                         throw_state = None;
@@ -1110,6 +1120,8 @@ fn main() -> Result<()> {
                 }
                 "tray:show" => {
                     pet_visible = true;
+                    tray_show.set_enabled(false);
+                    tray_hide.set_enabled(true);
                     #[cfg(target_os = "windows")]
                     show_pet_window(pet_hwnd);
                     #[cfg(not(target_os = "windows"))]
@@ -1117,6 +1129,8 @@ fn main() -> Result<()> {
                 }
                 "tray:hide" => {
                     pet_visible = false;
+                    tray_show.set_enabled(true);
+                    tray_hide.set_enabled(false);
                     #[cfg(target_os = "windows")]
                     hide_window(pet_hwnd);
                     #[cfg(not(target_os = "windows"))]
@@ -1222,6 +1236,8 @@ fn main() -> Result<()> {
                 }
                 ServerCommand::SetSleep(sleeping) => {
                     pet_sleeping = sleeping;
+                    tray_sleep.set_text(if pet_sleeping { "唤醒桌宠" } else { "让桌宠休息" });
+                    tray_whisper.set_enabled(!pet_sleeping);
                     pet_menu = build_pet_context_menu(&raw_config, &all_actions, pet_sleeping);
                     if sleeping {
                         throw_state = None;
@@ -1729,6 +1745,8 @@ fn main() -> Result<()> {
                                 // 左键轻点睡眠中的桌宠立即唤醒
                                 pet_sleeping = false;
                                 server_handle.set_sleeping(false);
+                                tray_sleep.set_text("让桌宠休息");
+                                tray_whisper.set_enabled(true);
                                 pet_menu =
                                     build_pet_context_menu(&raw_config, &all_actions, pet_sleeping);
                                 let idle = runtime_cfg.default_idle().to_string();

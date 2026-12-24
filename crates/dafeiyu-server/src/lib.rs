@@ -303,6 +303,8 @@ pub async fn start_server(init: ServerInit) -> Result<ServerHandle> {
         .route("/dsh-pet-7340/thumb/main/{file}", get(serve_webm_thumb))
         .route("/dsh-pet-7340/preview/main/{file}", get(serve_png_preview))
         .route("/dsh-pet-7340/memes/{file}", get(serve_meme_png))
+        .route("/dsh-pet-7340/pic/memes/{file}", get(serve_meme_png))
+        .route("/dsh-pet-7340/pic/memes/main/{file}", get(serve_meme_png))
         .route("/shutdown", post(trigger_shutdown))
         .with_state(state);
 
@@ -1462,6 +1464,13 @@ async fn post_pet_chat(
     if text.is_empty() {
         return json_err(StatusCode::BAD_REQUEST, "请输入对话内容");
     }
+    if text.chars().count() > 2000 {
+        return json_err(StatusCode::BAD_REQUEST, "消息过长（限 2000 字）");
+    }
+    let settings = read_ai_settings(&ai_settings_path(&state.data_dir));
+    if settings.model.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "请先在桌宠设置中配置 AI 模型");
+    }
     let cfg = read_merged_config(&state.default_config_file, &state.user_config_file)
         .unwrap_or(Value::Null);
     let system = cfg
@@ -1485,7 +1494,6 @@ async fn post_pet_chat(
         content: text.to_string(),
     });
 
-    let settings = read_ai_settings(&ai_settings_path(&state.data_dir));
     let cancel = CancellationToken::new();
     match state.llm.complete(&settings, system, &messages, cancel).await {
         Ok(reply) => {
@@ -1538,6 +1546,30 @@ async fn post_pet_anim(
     Json(json!({ "ok": true })).into_response()
 }
 
+fn resolve_broadcast_meme(cfg: &Value, assets_dir: &Path, requested: &str) -> Option<String> {
+    let trimmed = requested.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return None;
+    }
+    let in_pool = match cfg.get("memes") {
+        Some(Value::Object(map)) => map.contains_key(trimmed),
+        Some(Value::Array(arr)) => arr.iter().any(|x| x.as_str() == Some(trimmed)),
+        _ => false,
+    };
+    if !in_pool {
+        return None;
+    }
+    if assets_dir.join("memes").join(format!("{trimmed}.png")).is_file() {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
 async fn post_pet_broadcast(
     headers: HeaderMap,
     State(state): State<AppState>,
@@ -1554,10 +1586,33 @@ async fn post_pet_broadcast(
     let Some(text) = input.get("text").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) else {
         return json_err(StatusCode::BAD_REQUEST, "缺少广播文本");
     };
-    bump_say_state(&state, &pet_id, text, None);
+    let meme = match input
+        .get("image")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw_img) => {
+            let cfg = read_merged_config(&state.default_config_file, &state.user_config_file)
+                .unwrap_or(Value::Null);
+            match resolve_broadcast_meme(&cfg, &state.assets_dir, raw_img) {
+                Some(name) => Some(name),
+                None => {
+                    return Json(json!({
+                        "ok": false,
+                        "reason": "unknown-image",
+                        "message": format!("配图不在表情包池内：{raw_img}")
+                    }))
+                    .into_response();
+                }
+            }
+        }
+        None => None,
+    };
+    bump_say_state(&state, &pet_id, text, meme.as_deref());
     let _ = state.cmd_tx.send(ServerCommand::ShowBubble {
         text: text.to_string(),
-        meme: None,
+        meme,
     });
     Json(json!({ "ok": true })).into_response()
 }
@@ -1663,6 +1718,16 @@ async fn serve_meme_png(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_broadcast_meme_validates_pool_and_blocks_traversal() {
+        let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let cfg = json!({ "memes": { "可爱": "卖萌立绘" } });
+        assert_eq!(resolve_broadcast_meme(&cfg, &assets_dir, "可爱").as_deref(), Some("可爱"));
+        assert!(resolve_broadcast_meme(&cfg, &assets_dir, "不存在的图").is_none());
+        assert!(resolve_broadcast_meme(&cfg, &assets_dir, "../logo").is_none());
+        assert!(resolve_broadcast_meme(&cfg, &assets_dir, "Ciallo").is_none());
+    }
 
     #[test]
     fn trigger_whisper_from_non_tokio_thread_does_not_panic() {

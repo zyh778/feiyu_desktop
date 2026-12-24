@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "dafeiyu-ai"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.3"
 dependencies = [
  "anyhow",
  "dafeiyu-core",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "dafeiyu-app"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.3"
 dependencies = [
  "anyhow",
  "dafeiyu-ai",
@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "dafeiyu-core"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.3"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "dafeiyu-platform"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.3"
 dependencies = [
  "anyhow",
  "dafeiyu-core",
@@ -554,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "dafeiyu-render"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.3"
 dependencies = [
  "anyhow",
  "cosmic-text",
@@ -567,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "dafeiyu-server"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "dafeiyu-video"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.3"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
