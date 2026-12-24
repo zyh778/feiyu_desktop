@@ -164,6 +164,20 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 .btn-clear-hist.is-armed{color:#fff;background:var(--danger)}
 
 /* History List */
+.history-controls{display:flex;flex-direction:column;gap:7px;flex:none}
+#history-search{
+  width:100%;min-width:0;height:33px;border:1px solid var(--border-strong);border-radius:8px;outline:none;
+  background:var(--bg);color:var(--ink);padding:5px 10px;font-size:12.5px;
+}
+#history-search::placeholder{color:var(--ink-muted);opacity:1}
+#history-search:focus{border-color:var(--accent);box-shadow:var(--focus-ring)}
+.history-filters{display:flex;align-items:center;gap:5px;overflow-x:auto;padding-bottom:1px}
+.history-filter-pill{
+  flex:none;height:25px;padding:0 9px;border-radius:999px;font-size:12px;font-weight:500;
+  background:var(--well);color:var(--ink-secondary);border:1px solid transparent;
+}
+.history-filter-pill:hover:not(:disabled){background:var(--hover);color:var(--ink)}
+.history-filter-pill[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-text);font-weight:600}
 #history-list{display:flex;flex-direction:column;gap:3px;overflow:auto;min-height:0;flex:1;padding-right:2px}
 .history-item{
   display:flex;align-items:center;gap:6px;padding:7px 9px;border-radius:9px;
@@ -442,6 +456,17 @@ html[data-theme=dark] .reply .hljs-number,html[data-theme=dark] .reply .hljs-sym
       <button id="history-new" class="btn-new" type="button">新对话</button>
       <button id="history-clear" class="btn-clear-hist" type="button" disabled>清空历史</button>
     </div>
+    <div class="history-controls">
+      <input id="history-search" type="search" maxlength="100" placeholder="搜索历史标题、提问或回复…" aria-label="搜索聊天历史">
+      <div id="history-filters" class="history-filters" role="group" aria-label="按模式筛选聊天历史">
+        <button type="button" class="history-filter-pill" data-hmode="all" aria-pressed="true">全部</button>
+        <button type="button" class="history-filter-pill" data-hmode="ask" aria-pressed="false">问答</button>
+        <button type="button" class="history-filter-pill" data-hmode="translate" aria-pressed="false">翻译</button>
+        <button type="button" class="history-filter-pill" data-hmode="summary" aria-pressed="false">总结</button>
+        <button type="button" class="history-filter-pill" data-hmode="explain" aria-pressed="false">解释</button>
+        <button type="button" class="history-filter-pill" data-hmode="pet" aria-pressed="false">桌宠</button>
+      </div>
+    </div>
     <div id="history-list" aria-label="历史对话列表"></div>
     <div class="sheet-foot">
       <span id="history-status" class="sheet-status" role="status">自动保存最近的快捷问答对话</span>
@@ -513,6 +538,7 @@ let historyLoading = false;
 let historyError = '';
 let historyClearArmed = false;
 let historyClearTimer = null;
+let historyFilterMode = 'all';
 let fitFrame = null;
 let replyTimer = null;
 let followOutput = true;
@@ -739,7 +765,22 @@ function disarmClearHistory() {
 }
 
 function renderHistoryPanel() {
-  element('history-count').textContent = historyLimit === 0 ? '已关闭' : historySessions.length + ' / ' + historyLimit;
+  const query = element('history-search').value.trim().toLowerCase();
+  const filtered = historySessions.filter(item => {
+    if (historyFilterMode !== 'all' && (item.mode || 'ask') !== historyFilterMode) return false;
+    if (!query) return true;
+    if ((item.title || '').toLowerCase().includes(query)) return true;
+    if ((item.model || '').toLowerCase().includes(query)) return true;
+    return Array.isArray(item.turns) && item.turns.some(t =>
+      (t.question || '').toLowerCase().includes(query) || (t.answer || '').toLowerCase().includes(query)
+    );
+  });
+  for (const pill of element('history-filters').querySelectorAll('.history-filter-pill')) {
+    pill.setAttribute('aria-pressed', String(pill.dataset.hmode === historyFilterMode));
+  }
+  element('history-count').textContent = historyLimit === 0
+    ? '已关闭'
+    : (query || historyFilterMode !== 'all' ? `${filtered.length} / ${historySessions.length}` : historySessions.length + ' / ' + historyLimit);
   const clearBtn = element('history-clear');
   clearBtn.disabled = historyLoading || historySessions.length === 0;
   if (!historySessions.length) disarmClearHistory();
@@ -753,8 +794,19 @@ function renderHistoryPanel() {
       ? '历史记录已在设置中关闭（保留次数为 0），点击右下角可调整。'
       : '暂无历史对话，发送问题后会自动记录最近 ' + historyLimit + ' 次对话。';
     list.replaceChildren(empty);
+  } else if (!filtered.length) {
+    const empty = document.createElement('div'); empty.className = 'history-empty';
+    const wrap = document.createElement('div');
+    const msg = document.createElement('p'); msg.style.margin = '0 0 8px';
+    msg.textContent = query ? `没有找到匹配「${element('history-search').value.trim()}」的对话` : '当前模式下暂无历史对话';
+    const resetBtn = document.createElement('button'); resetBtn.type = 'button'; resetBtn.className = 'btn-pill-soft';
+    resetBtn.textContent = '重置筛选';
+    resetBtn.onclick = () => { element('history-search').value = ''; historyFilterMode = 'all'; renderHistoryPanel(); };
+    wrap.append(msg, resetBtn);
+    empty.append(wrap);
+    list.replaceChildren(empty);
   } else {
-    const items = historySessions.map(item => {
+    const items = filtered.map(item => {
       const row = document.createElement('div');
       const isCurrent = Boolean(currentSessionId && item.id === currentSessionId);
       row.className = 'history-item' + (isCurrent ? ' is-active' : '');
@@ -813,6 +865,8 @@ async function loadHistory() {
 async function openHistoryPanel() {
   closeModelPanel();
   disarmClearHistory();
+  element('history-search').value = '';
+  historyFilterMode = 'all';
   element('history-panel').hidden = false;
   element('history-btn').classList.add('is-on');
   element('history-btn').setAttribute('aria-expanded', 'true');
@@ -1100,7 +1154,16 @@ async function submit() {
 
 window.__dafeiyuHandleEscape = () => {
   if (!element('model-panel').hidden) { closeModelPanel(); focusInput(); return true; }
-  if (!element('history-panel').hidden) { closeHistoryPanel(); focusInput(); return true; }
+  if (!element('history-panel').hidden) {
+    if (element('history-search').value.trim()) {
+      element('history-search').value = '';
+      renderHistoryPanel();
+      return true;
+    }
+    closeHistoryPanel();
+    focusInput();
+    return true;
+  }
   if (busy) { stopGeneration(); return true; }
   return false;
 };
@@ -1152,6 +1215,10 @@ element('model-name').addEventListener('click', () => { if (element('model-panel
 element('history-btn').addEventListener('click', () => { if (element('history-panel').hidden) void openHistoryPanel(); else { closeHistoryPanel(); focusInput(); } });
 element('history-new').addEventListener('click', startNewConversation);
 element('history-clear').addEventListener('click', () => void handleClearHistory());
+element('history-search').addEventListener('input', renderHistoryPanel);
+for (const pill of element('history-filters').querySelectorAll('.history-filter-pill')) {
+  pill.addEventListener('click', () => { historyFilterMode = pill.dataset.hmode || 'all'; renderHistoryPanel(); });
+}
 element('history-settings').addEventListener('click', () => { closeHistoryPanel(); void request('/desktop/open-settings', { method: 'POST' }).catch(() => {}); });
 element('model-refresh').addEventListener('click', () => void loadModels());
 element('model-search').addEventListener('input', renderModelOptions);

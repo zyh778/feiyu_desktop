@@ -447,6 +447,41 @@ input[type=checkbox]:disabled{opacity:0.45;cursor:not-allowed}
 .feedback-line[data-state=ok]{color:var(--ok);font-weight:550}
 .feedback-line[data-state=error]{color:var(--danger);font-weight:550}
 
+/* Inline unsaved-changes bar (replaces blocking native confirm) */
+.unsaved-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  padding:9px 12px;margin-bottom:12px;border-radius:10px;
+  background:var(--warn-bg);color:var(--warn);font-size:12.5px;font-weight:550;
+  border:1px solid color-mix(in srgb,var(--warn) 34%,transparent);
+}
+.unsaved-bar .btn-group{gap:6px}
+.unsaved-bar button{min-height:28px;padding:3px 10px;font-size:12px}
+
+/* Meme gallery inside disclosure drawer */
+.meme-grid{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(98px,1fr));
+  gap:8px;max-height:368px;overflow-y:auto;scrollbar-gutter:stable;padding:2px 4px 22px 2px;
+  -webkit-mask-image:linear-gradient(to bottom,#000 0,#000 calc(100% - 22px),transparent 100%);
+  mask-image:linear-gradient(to bottom,#000 0,#000 calc(100% - 22px),transparent 100%);
+}
+.meme-tile{
+  display:flex;flex-direction:column;align-items:center;gap:5px;min-height:auto;
+  padding:8px 6px;border-radius:10px;background:var(--surface);border:1px solid var(--border);
+  text-align:center;color:var(--ink);transition:border-color .14s ease,background .14s ease,transform .12s ease;
+}
+.meme-tile:hover:not(:disabled){border-color:var(--accent);background:var(--accent-soft)}
+.meme-tile:active:not(:disabled){transform:scale(0.97)}
+.meme-tile.is-sent{border-color:var(--ok);background:var(--ok-bg)}
+.meme-tile img{width:64px;height:64px;object-fit:contain;display:block;pointer-events:none;border-radius:7px}
+html[data-theme=dark] .meme-tile img{background:rgba(237,243,252,0.92);padding:3px}
+.meme-tile span{
+  width:100%;font-size:12px;line-height:1.3;color:var(--ink-secondary);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+
+/* Backup action row */
+.backup-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
 /* ====== Grouped Preferences (Apple HIG Sections) ====== */
 .pref-group-title{
   font-size:12px;font-weight:650;color:var(--ink-muted);margin:0 0 10px;
@@ -716,6 +751,10 @@ html[data-theme=dark] .action-star.is-fav{color:#fbbf24}
           </div>
           <p id="whisper-dim-hint" class="field-hint" hidden>自动碎碎念已关闭，仍可随时点击「现在说一句」。</p>
         </div>
+        <div id="whisper-image-wrap" class="switch-inline" style="margin:0">
+          <span style="font-size:12.5px">碎碎念随机配表情包</span>
+          <input id="whisper-image" type="checkbox" aria-label="碎碎念随机配表情包">
+        </div>
         <div class="say-form">
           <input id="bubble-text" type="text" maxlength="120" placeholder="让大肥鱼说一句…" aria-label="自定义气泡台词">
           <button id="bubble-send" type="button" class="icon-btn sm" style="width:34px;height:34px" title="发送到桌宠气泡" aria-label="发送到桌宠气泡" disabled><svg class="icon icon-sm"><use href="#i-send"></use></svg></button>
@@ -750,6 +789,13 @@ html[data-theme=dark] .action-star.is-fav{color:#fbbf24}
         <div id="provider-list" class="provider-list-col" aria-label="已配置的 AI 供应商"></div>
 
         <div class="provider-detail-col">
+          <div id="ai-unsaved-bar" class="unsaved-bar" role="alert" hidden>
+            <span id="ai-unsaved-text">当前供应商有未保存的修改，是否放弃并切换？</span>
+            <div class="btn-group">
+              <button id="ai-discard-continue" type="button" class="danger sm">放弃并切换</button>
+              <button id="ai-keep-editing" type="button" class="sm">继续编辑</button>
+            </div>
+          </div>
           <div class="preset-strip" aria-label="常用供应商模板">
             <span class="preset-label">快速填充：</span>
             <button type="button" class="preset-chip" data-preset-name="DeepSeek" data-preset-url="https://api.deepseek.com/v1" data-preset-model="deepseek-chat">DeepSeek</button>
@@ -810,6 +856,7 @@ html[data-theme=dark] .action-star.is-fav{color:#fbbf24}
               <button id="cancel-new-provider" class="ghost" type="button" hidden>取消新增</button>
             </div>
             <div class="btn-group">
+              <button id="duplicate-provider" class="ghost sm" type="button" disabled title="克隆当前地址与模型，不复制密钥">复制当前</button>
               <button id="clear-key" class="ghost sm" type="button" disabled>清除密钥</button>
               <button id="delete-provider" class="danger sm" type="button" hidden><svg class="icon icon-sm"><use href="#i-trash"></use></svg>删除供应商</button>
             </div>
@@ -952,6 +999,18 @@ html[data-theme=dark] .action-star.is-fav{color:#fbbf24}
           </div>
         </div>
       </details>
+
+      <!-- Progressive Disclosure: Meme Gallery -->
+      <details id="meme-disclosure" class="disclosure">
+        <summary>
+          <span id="meme-summary-label">表情包图库：点击发送到桌宠气泡</span>
+          <svg class="icon icon-sm chev"><use href="#i-down"></use></svg>
+        </summary>
+        <div class="disclosure-body">
+          <p class="field-hint" style="margin:0">点击任意表情包即可连同描述发送到桌面宠物气泡；若输入框中有自定义台词，将优先使用自定义台词配图。</p>
+          <div id="meme-grid" class="meme-grid" aria-label="表情包预览与发送"></div>
+        </div>
+      </details>
     </section>
 
     <!-- Section 3: Shortcut & History -->
@@ -988,6 +1047,15 @@ html[data-theme=dark] .action-star.is-fav{color:#fbbf24}
           <p id="history-limit-hint" class="field-hint">自动保存最近 20 次快捷问答对话（设为 0 则不记录，最多 100 次）。</p>
         </div>
       </div>
+
+      <div class="divider"></div>
+      <p class="pref-group-title">配置备份与迁移（自动脱敏）</p>
+      <div class="backup-row">
+        <button id="export-backup" type="button" class="soft sm">导出配置备份</button>
+        <button id="import-backup" type="button" class="sm">导入配置备份</button>
+        <input id="import-backup-file" type="file" accept="application/json,.json" hidden aria-label="选择备份 JSON 文件">
+      </div>
+      <p class="field-hint" style="margin-top:6px">仅包含桌宠参数、偏好与供应商地址/模型，不包含任何 API 密钥；导入时不会覆盖已有密钥。</p>
     </section>
 
     <!-- Section 4: M3 Feed Action Library -->
@@ -1034,6 +1102,7 @@ let config, aiSettings, appSettings, actions = [];
 let draftWeights, draftDragSpring = true, petSleeping = false, currentPreview = '';
 let aiDirty = false, petDirty = false, discoveredModels = [], modelRequest = null, manualModel = false;
 let editingProviderId = null, creatingProvider = false;
+let pendingAiAction = null, memesRendered = false;
 let shortcutRecording = false, shortcutError = '', shortcutSaving = false;
 let activeCategory = '全部';
 let quitArmed = false, quitTimer = null;
@@ -1093,9 +1162,42 @@ function setPetDirty(dirty) {
 
 function setAiDirty(dirty) {
   aiDirty = dirty;
+  if (!dirty) {
+    pendingAiAction = null;
+    element('ai-unsaved-bar').hidden = true;
+  }
   const saveSpan = element('save-ai').querySelector('span');
   if (creatingProvider) saveSpan.textContent = '添加并启用';
   else saveSpan.textContent = dirty ? '保存 AI 配置 *' : '保存 AI 配置';
+}
+
+function guardAiDirty(message, action) {
+  if (!aiDirty) { action(); return; }
+  pendingAiAction = action;
+  element('ai-unsaved-text').textContent = message;
+  element('ai-unsaved-bar').hidden = false;
+  element('ai-discard-continue').focus();
+}
+
+function syncAiDirtyFromForm() {
+  if (creatingProvider) {
+    const hasDraft = Boolean(
+      element('provider-name').value.trim() ||
+      element('api-base').value.trim() ||
+      element('api-model').value.trim() ||
+      element('api-key').value
+    );
+    setAiDirty(hasDraft);
+    return;
+  }
+  const cur = editingProvider();
+  if (!cur) { setAiDirty(false); return; }
+  const dirty =
+    element('provider-name').value !== (cur.name || '') ||
+    element('api-base').value !== (cur.baseUrl || '') ||
+    element('api-model').value !== (cur.model || '') ||
+    element('api-key').value !== '';
+  setAiDirty(dirty);
 }
 
 function resolvePetSizeDisplay() {
@@ -1112,7 +1214,82 @@ function resolvePetSizeDisplay() {
 function updateWhisperDimming() {
   const enabled = element('whisper').checked;
   element('whisper-interval-wrap').classList.toggle('is-dimmed', !enabled);
+  element('whisper-image-wrap').classList.toggle('is-dimmed', !enabled);
   element('whisper-dim-hint').hidden = enabled;
+}
+
+function memeEntries() {
+  const m = config?.memes;
+  if (m && typeof m === 'object' && !Array.isArray(m)) return Object.entries(m);
+  if (Array.isArray(m)) return m.filter(x => typeof x === 'string').map(name => [name, name]);
+  return [];
+}
+
+function updateMemeSummary() {
+  const count = memeEntries().length;
+  element('meme-summary-label').textContent = count > 0
+    ? `表情包图库（${count} 张）：点击发送到桌宠气泡`
+    : '表情包图库：当前未配置表情包';
+}
+
+function renderMemeGallery(force = false) {
+  const entries = memeEntries();
+  updateMemeSummary();
+  if (!force && !element('meme-disclosure').open) return;
+  if (memesRendered && !force) return;
+  const grid = element('meme-grid');
+  if (!entries.length) {
+    const empty = document.createElement('p');
+    empty.className = 'field-hint';
+    empty.style.gridColumn = '1 / -1';
+    empty.textContent = '暂无可用表情包。';
+    grid.replaceChildren(empty);
+    memesRendered = true;
+    return;
+  }
+  const tiles = entries.map(([name, desc]) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'meme-tile';
+    btn.title = `${name}${desc && desc !== name ? '：' + desc : ''}（点击发送到桌宠气泡）`;
+    btn.setAttribute('aria-label', `发送表情包 ${name}`);
+    const img = document.createElement('img');
+    img.src = '/dsh-pet-7340/pic/memes/' + encodeURIComponent(name) + '.png';
+    img.alt = name;
+    img.loading = 'lazy';
+    const label = document.createElement('span');
+    label.textContent = name;
+    btn.append(img, label);
+    btn.onclick = () => void sendMemeBubble(name, typeof desc === 'string' ? desc : name, btn);
+    return btn;
+  });
+  grid.replaceChildren(...tiles);
+  memesRendered = true;
+}
+
+async function sendMemeBubble(name, desc, btn) {
+  if (petSleeping) { notice('桌宠正在小憩，唤醒后再发送表情包吧'); return; }
+  const customText = element('bubble-text').value.trim();
+  const text = customText || desc || name;
+  btn.disabled = true;
+  try {
+    const res = await request('/dsh-pet-7340/broadcast?pet=' + encodeURIComponent(config.pets[0].id), {
+      method: 'POST',
+      body: JSON.stringify({ text, image: name }),
+    });
+    if (res && res.ok === false) {
+      notice(res.reason === 'sleeping' ? '桌宠正在小憩，唤醒后再发送吧' : (res.message || '表情包发送失败'));
+      return;
+    }
+    if (customText) {
+      element('bubble-text').value = '';
+      element('bubble-send').disabled = true;
+    }
+    btn.classList.add('is-sent');
+    setTimeout(() => btn.classList.remove('is-sent'), 900);
+    notice(`已发送表情包「${name}」到桌宠气泡`);
+  } catch (error) { notice(error.message); }
+  finally { btn.disabled = false; }
 }
 
 function preview(name) {
@@ -1321,10 +1498,11 @@ function renderProviderCards() {
     selectBtn.append(top, sub);
     selectBtn.onclick = () => {
       if (!creatingProvider && editingProviderId === p.id) return;
-      if (aiDirty && !confirm('当前供应商有未保存修改，确定放弃并切换编辑对象吗？')) return;
-      creatingProvider = false;
-      editingProviderId = p.id;
-      loadProviderIntoForm(p, true);
+      guardAiDirty('当前供应商有未保存修改，确定放弃并切换编辑对象吗？', () => {
+        creatingProvider = false;
+        editingProviderId = p.id;
+        loadProviderIntoForm(p, true);
+      });
     };
 
     row.append(selectBtn);
@@ -1352,6 +1530,7 @@ function loadProviderIntoForm(provider, shouldFetch = false) {
     element('api-key').value = '';
     element('api-key').placeholder = '输入新供应商密钥；本地无鉴权可留空';
     element('clear-key').disabled = true;
+    element('duplicate-provider').disabled = true;
     element('delete-provider').hidden = true;
     element('activate-provider').hidden = true;
     element('cancel-new-provider').hidden = false;
@@ -1366,6 +1545,7 @@ function loadProviderIntoForm(provider, shouldFetch = false) {
     element('api-key').value = '';
     element('api-key').placeholder = provider.hasApiKey ? '已保存密钥，留空保持不变' : '输入密钥；本地无鉴权接口可留空';
     element('clear-key').disabled = !provider.hasApiKey;
+    element('duplicate-provider').disabled = false;
     element('delete-provider').hidden = providersList().length <= 1;
     element('activate-provider').hidden = Boolean(provider.isActive);
     element('cancel-new-provider').hidden = true;
@@ -1427,7 +1607,7 @@ async function fetchModels() {
 }
 
 function invalidateModels() {
-  setAiDirty(true);
+  syncAiDirtyFromForm();
   modelRequest?.abort(); modelRequest = null; discoveredModels = []; renderModels();
   element('fetch-models').disabled = false; element('model-hint').dataset.state = '';
   element('model-hint').textContent = '接口或密钥已修改，请点击「获取模型」。';
@@ -1702,7 +1882,7 @@ async function save() {
     };
     const nextPrompt = element('whisper-prompt').value.trim();
     const pet = { ...config.pets[0], name: element('name').value.trim() || '大肥鱼', size: Number(element('size').value), sizePercent, fixedEnabled: element('fixed').checked, whisperEnabled: element('whisper').checked, position: { ...config.pets[0].position, corner: element('corner').value } };
-    const updated = await request('/dsh-pet-7340/config', { method: 'PUT', body: JSON.stringify({ ...config, pets: [pet, ...config.pets.slice(1)], animationWeights, physics: nextPhysics, confineToScreen:element('throw-scope').value==='single', chatMemoryRounds: memoryRounds, ...(nextPrompt ? { whisperPrompt: nextPrompt } : {}), eventsRefreshSec: { ...config.eventsRefreshSec, whisper: period } }) });
+    const updated = await request('/dsh-pet-7340/config', { method: 'PUT', body: JSON.stringify({ ...config, pets: [pet, ...config.pets.slice(1)], animationWeights, physics: nextPhysics, confineToScreen:element('throw-scope').value==='single', whisperImageEnabled: element('whisper-image').checked, chatMemoryRounds: memoryRounds, ...(nextPrompt ? { whisperPrompt: nextPrompt } : {}), eventsRefreshSec: { ...config.eventsRefreshSec, whisper: period } }) });
     config = updated.main;
     await request('/desktop/preferences', { method: 'POST', body: JSON.stringify({ whisperSec: period }) });
     appSettings = await request('/desktop/app-settings', { method: 'POST', body: JSON.stringify({ autostartEnabled: element('autostart').checked, assistantHistoryLimit:historyLimit }) });
@@ -1795,6 +1975,133 @@ function setupScrollSpy() {
   for (const sec of sections) observer.observe(sec);
 }
 
+function exportBackup() {
+  try {
+    const pet = config?.pets?.[0] || {};
+    const payload = {
+      schema: 'dafeiyu-backup-v1',
+      exportedAt: new Date().toISOString(),
+      version: element('app-version').textContent,
+      pet: {
+        name: pet.name,
+        size: pet.size,
+        sizePercent: pet.sizePercent,
+        corner: pet.position?.corner,
+        fixedEnabled: Boolean(pet.fixedEnabled),
+        whisperEnabled: Boolean(pet.whisperEnabled),
+        whisperImageEnabled: config.whisperImageEnabled !== false,
+        whisperSec: config.eventsRefreshSec?.whisper ?? 300,
+        confineToScreen: config.confineToScreen === true,
+        chatMemoryRounds: Number.isInteger(config.chatMemoryRounds) ? config.chatMemoryRounds : 5,
+        whisperPrompt: config.whisperPrompt || '',
+        animationWeights: PetWeights.parseWeights(config.animationWeights) || { idle: 10, turn: 5, move: 5 },
+        physics: config.physics || {},
+      },
+      app: {
+        autostartEnabled: Boolean(appSettings?.autostartEnabled),
+        assistantShortcut: appSettings?.assistantShortcut ?? '',
+        assistantHistoryLimit: Number.isInteger(appSettings?.assistantHistoryLimit) ? appSettings.assistantHistoryLimit : 20,
+      },
+      providers: providersList().map(p => ({
+        name: p.name || '',
+        baseUrl: p.baseUrl || '',
+        model: p.model || '',
+        isActive: Boolean(p.isActive),
+      })),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const stamp = new Date().toISOString().slice(0, 10).replaceAll('-', '');
+    a.href = url;
+    a.download = `dafeiyu-backup-${stamp}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notice('已导出脱敏配置备份（不含任何 API 密钥）');
+  } catch (error) { notice('导出失败：' + error.message); }
+}
+
+async function importBackupFile(file) {
+  if (!file) return;
+  if (file.size > 256 * 1024) { notice('备份文件过大（上限 256 KB）'); return; }
+  try {
+    const raw = JSON.parse(await file.text());
+    if (!raw || raw.schema !== 'dafeiyu-backup-v1' || typeof raw !== 'object') {
+      throw new Error('备份格式不匹配（需要 dafeiyu-backup-v1）');
+    }
+    const p = raw.pet || {};
+    const curPet = config.pets[0];
+    const nextWeights = PetWeights.parseWeights(p.animationWeights) || PetWeights.parseWeights(config.animationWeights) || { idle: 10, turn: 5, move: 5 };
+    const nextCorner = ['bottom-right', 'bottom-left', 'top-right', 'top-left'].includes(p.corner) ? p.corner : curPet.position.corner;
+    const nextSize = Number.isFinite(p.size) ? Math.min(900, Math.max(240, Math.round(p.size))) : curPet.size;
+    const nextPct = Number.isFinite(p.sizePercent) ? Math.min(100, Math.max(1, Number(p.sizePercent))) : (curPet.sizePercent ?? 20);
+    const nextWhisperSec = Number.isFinite(p.whisperSec) ? Math.min(86400, Math.max(30, Math.round(p.whisperSec))) : config.eventsRefreshSec.whisper;
+    const nextRounds = Number.isInteger(p.chatMemoryRounds) ? Math.min(20, Math.max(0, p.chatMemoryRounds)) : (Number.isInteger(config.chatMemoryRounds) ? config.chatMemoryRounds : 5);
+    const nextPhysics = {
+      ...config.physics,
+      ...(typeof p.physics?.dragSpring === 'boolean' ? { dragSpring: p.physics.dragSpring } : {}),
+      ...(Number.isFinite(p.physics?.gravity) ? { gravity: Math.min(3000, Math.max(0, Number(p.physics.gravity))) } : {}),
+      ...(Number.isFinite(p.physics?.restitution) ? { restitution: Math.min(1, Math.max(0, Number(p.physics.restitution))) } : {}),
+      ...(Number.isFinite(p.physics?.throwPower) ? { throwPower: Math.min(2, Math.max(0.4, Number(p.physics.throwPower))) } : {}),
+      ...(typeof p.physics?.ceilingBounce === 'boolean' ? { ceilingBounce: p.physics.ceilingBounce } : {}),
+    };
+    const nextPet = {
+      ...curPet,
+      name: (typeof p.name === 'string' && p.name.trim()) ? p.name.trim().slice(0, 40) : curPet.name,
+      size: nextSize,
+      sizePercent: nextPct,
+      fixedEnabled: typeof p.fixedEnabled === 'boolean' ? p.fixedEnabled : curPet.fixedEnabled,
+      whisperEnabled: typeof p.whisperEnabled === 'boolean' ? p.whisperEnabled : curPet.whisperEnabled,
+      position: { ...curPet.position, corner: nextCorner },
+    };
+    const nextConfig = {
+      ...config,
+      pets: [nextPet, ...config.pets.slice(1)],
+      animationWeights: nextWeights,
+      physics: nextPhysics,
+      confineToScreen: typeof p.confineToScreen === 'boolean' ? p.confineToScreen : config.confineToScreen,
+      whisperImageEnabled: typeof p.whisperImageEnabled === 'boolean' ? p.whisperImageEnabled : config.whisperImageEnabled,
+      chatMemoryRounds: nextRounds,
+      ...(typeof p.whisperPrompt === 'string' && p.whisperPrompt.trim() ? { whisperPrompt: p.whisperPrompt.trim().slice(0, 600) } : {}),
+      eventsRefreshSec: { ...config.eventsRefreshSec, whisper: nextWhisperSec },
+    };
+    await request('/dsh-pet-7340/config', { method: 'PUT', body: JSON.stringify(nextConfig) });
+    await request('/desktop/preferences', { method: 'POST', body: JSON.stringify({ whisperSec: nextWhisperSec }) });
+    if (raw.app && typeof raw.app === 'object') {
+      const appPatch = {};
+      if (typeof raw.app.autostartEnabled === 'boolean' && appSettings.autostartAvailable) appPatch.autostartEnabled = raw.app.autostartEnabled;
+      if (Number.isInteger(raw.app.assistantHistoryLimit) && raw.app.assistantHistoryLimit >= 0 && raw.app.assistantHistoryLimit <= 100) appPatch.assistantHistoryLimit = raw.app.assistantHistoryLimit;
+      if (typeof raw.app.assistantShortcut === 'string') appPatch.assistantShortcut = raw.app.assistantShortcut;
+      if (Object.keys(appPatch).length) appSettings = await request('/desktop/app-settings', { method: 'POST', body: JSON.stringify(appPatch) });
+    }
+    let addedProviders = 0;
+    if (Array.isArray(raw.providers)) {
+      const existingKeys = new Set(providersList().map(x => `${(x.baseUrl || '').trim().toLowerCase()}|${(x.name || '').trim().toLowerCase()}`));
+      for (const item of raw.providers.slice(0, 20)) {
+        const baseUrl = typeof item?.baseUrl === 'string' ? item.baseUrl.trim() : '';
+        const name = typeof item?.name === 'string' ? item.name.trim() : '';
+        if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) continue;
+        const sig = `${baseUrl.toLowerCase()}|${name.toLowerCase()}`;
+        if (existingKeys.has(sig)) continue;
+        try {
+          aiSettings = await request('/desktop/ai', {
+            method: 'POST',
+            body: JSON.stringify({ create: true, activate: false, name, baseUrl, model: typeof item?.model === 'string' ? item.model.trim() : '', apiKey: '' }),
+          });
+          existingKeys.add(sig);
+          addedProviders += 1;
+        } catch {}
+      }
+    }
+    await init();
+    notice(addedProviders > 0 ? `已恢复备份并新增 ${addedProviders} 个供应商（未导入密钥）` : '已恢复桌宠与偏好备份（保留已有供应商与密钥）');
+  } catch (error) {
+    notice('导入失败：' + error.message);
+  } finally {
+    element('import-backup-file').value = '';
+  }
+}
+
 async function init() {
   try {
     const values = await Promise.all([request('/dsh-pet-7340/config'), request('/desktop/status'), request('/desktop/actions'), request('/desktop/ai'), request('/desktop/app-settings')]);
@@ -1818,8 +2125,12 @@ async function init() {
     element('throw-scope').value=config.confineToScreen===true?'single':'cross';
     element('fixed').checked = pet.fixedEnabled;
     element('whisper').checked = pet.whisperEnabled;
+    element('whisper-image').checked = config.whisperImageEnabled !== false;
     updateWhisperDimming();
     element('period').value = config.eventsRefreshSec.whisper;
+    memesRendered = false;
+    updateMemeSummary();
+    if (element('meme-disclosure').open) renderMemeGallery(true);
     element('action-count').textContent = actions.length + ' 个原版动作';
     element('save').disabled = false; element('save-ai').disabled = false; element('test-ai').disabled = false; element('say').disabled = false;
     updateAiState(); updateAppSettingsState(); preview(config.animations.idle[0]); showActions();
@@ -1829,11 +2140,25 @@ async function init() {
 
 element('size').oninput = () => { element('size-value').textContent = element('size').value; resolvePetSizeDisplay(); setPetDirty(true); };
 element('size-percent').oninput = () => { resolvePetSizeDisplay(); setPetDirty(true); };
-for (const id of ['name', 'corner', 'throw-scope', 'period', 'fixed', 'autostart', 'assistant-history-limit', 'whisper-prompt', 'chat-memory-rounds']) {
+for (const id of ['name', 'corner', 'throw-scope', 'period', 'fixed', 'whisper-image', 'autostart', 'assistant-history-limit', 'whisper-prompt', 'chat-memory-rounds']) {
   element(id).addEventListener('input', () => setPetDirty(true));
   element(id).addEventListener('change', () => setPetDirty(true));
 }
 element('whisper').addEventListener('change', () => { updateWhisperDimming(); setPetDirty(true); });
+element('meme-disclosure').addEventListener('toggle', () => { if (element('meme-disclosure').open) renderMemeGallery(false); });
+element('export-backup').onclick = exportBackup;
+element('import-backup').onclick = () => element('import-backup-file').click();
+element('import-backup-file').onchange = event => { void importBackupFile(event.target.files?.[0]); };
+element('ai-discard-continue').onclick = () => {
+  const fn = pendingAiAction;
+  pendingAiAction = null;
+  element('ai-unsaved-bar').hidden = true;
+  if (fn) fn();
+};
+element('ai-keep-editing').onclick = () => {
+  pendingAiAction = null;
+  element('ai-unsaved-bar').hidden = true;
+};
 element('physics-gravity').oninput = () => { element('gravity-value').textContent = element('physics-gravity').value; setPetDirty(true); };
 element('physics-restitution').oninput = () => { element('restitution-value').textContent = Number(element('physics-restitution').value).toFixed(2); setPetDirty(true); };
 element('physics-power').oninput = () => { element('power-value').textContent = Number(element('physics-power').value).toFixed(2); setPetDirty(true); };
@@ -1857,9 +2182,29 @@ element('copy-base').onclick = async () => {
 };
 element('copy-diag').onclick = copyDiagnostics;
 element('add-provider').onclick = () => {
-  creatingProvider = true;
-  loadProviderIntoForm(null, false);
-  element('provider-name').focus();
+  guardAiDirty('当前供应商有未保存修改，确定放弃并新增供应商吗？', () => {
+    creatingProvider = true;
+    loadProviderIntoForm(null, false);
+    element('provider-name').focus();
+  });
+};
+element('duplicate-provider').onclick = () => {
+  const cur = editingProvider();
+  if (!cur) return;
+  guardAiDirty('当前供应商有未保存修改，确定放弃并复制当前配置吗？', () => {
+    const baseName = cur.name || safeHost(cur.baseUrl);
+    const clonedBase = cur.baseUrl || '';
+    const clonedModel = cur.model || '';
+    creatingProvider = true;
+    loadProviderIntoForm(null, false);
+    element('provider-name').value = (baseName + ' 副本').slice(0, 60);
+    element('api-base').value = clonedBase;
+    element('api-model').value = clonedModel;
+    renderModels();
+    setAiDirty(true);
+    element('api-key').focus();
+    notice('已复制供应商地址与模型，请填写密钥后点击「添加并启用」');
+  });
 };
 element('cancel-new-provider').onclick = () => {
   creatingProvider = false;
@@ -1893,9 +2238,9 @@ element('bubble-text').onkeydown = e => { if (e.key === 'Enter') { e.preventDefa
 element('bubble-send').onclick = sendBubbleText;
 element('drag-spring').onchange = () => { draftDragSpring = element('drag-spring').checked; setPetDirty(true); };
 element('manual-model').onclick = () => { manualModel = !manualModel; renderModels(); element(manualModel ? 'api-model' : 'api-model-select').focus(); };
-element('api-model-select').onchange = () => { element('api-model').value = element('api-model-select').value; setAiDirty(true); };
-element('api-model').oninput = () => setAiDirty(true);
-element('provider-name').oninput = () => setAiDirty(true);
+element('api-model-select').onchange = () => { element('api-model').value = element('api-model-select').value; syncAiDirtyFromForm(); };
+element('api-model').oninput = syncAiDirtyFromForm;
+element('provider-name').oninput = syncAiDirtyFromForm;
 element('api-base').addEventListener('input', invalidateModels);
 element('api-key').addEventListener('input', invalidateModels);
 element('assistant-shortcut').addEventListener('click', () => { if (shortcutSaving) return; shortcutRecording = !shortcutRecording; shortcutError = ''; updateShortcutState(appSettings); if (shortcutRecording) element('assistant-shortcut').focus(); });
