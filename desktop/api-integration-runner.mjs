@@ -313,6 +313,18 @@ try {
   results.push({ name: '历史保留次数设为 0 时不记录新对话', ok: histDisabled.limit === 0 && histDisabled.sessions.length === 0 });
   await request(instance.port, '/desktop/app-settings', 'POST', { assistantHistoryLimit: 20 });
 
+  // 表情包图库静态路由与广播配图校验（合法命中、未知拒绝、防目录穿越）
+  const memeImgRes = await fetch(`http://127.0.0.1:${instance.port}/dsh-pet-7340/pic/memes/${encodeURIComponent('可爱')}.png`);
+  results.push({ name: '表情包图片路由可正常读取', ok: memeImgRes.ok && (memeImgRes.headers.get('content-type') || '').includes('image/png') });
+  const memeOk = await request(instance.port, '/dsh-pet-7340/broadcast?pet=dafeiyu', 'POST', { text: '发张可爱的', image: '可爱' });
+  const memeUnknown = await request(instance.port, '/dsh-pet-7340/broadcast?pet=dafeiyu', 'POST', { text: '未知图', image: '不存在的表情包' });
+  const memeTraversal = await request(instance.port, '/dsh-pet-7340/broadcast?pet=dafeiyu', 'POST', { text: '穿越测试', image: '../logo' });
+  results.push({
+    name: '广播配图校验池内存在并拦截未知与穿越路径',
+    ok: memeOk.ok === true && memeUnknown.ok === false && memeUnknown.reason === 'unknown-image'
+      && memeTraversal.ok === false && memeTraversal.reason === 'unknown-image',
+  });
+
   // 快捷问答「桌宠聊天」模式：验证人设、记忆落盘与跨端兼容结构
   const petAsk = await request(instance.port, '/desktop/assistant/ask', 'POST', { text: '今天想吃火锅', mode: 'pet', sessionId: 'pet-mem-1' });
   const petMemRaw = JSON.parse(await readFile(path.join(data, 'dsh-pet', 'memory.json'), 'utf8'));
