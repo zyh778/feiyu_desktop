@@ -19,12 +19,23 @@ const snapshot = window => window.webContents.executeJavaScript(`(() => {
     theme: document.documentElement.dataset.theme,
     checked: document.getElementById('dark-theme').checked,
     page: css('html').backgroundColor,
-    card: css('.card').backgroundColor,
+    card: css('.sheet, .card').backgroundColor,
     input: css('input[type=text]').backgroundColor,
     text: css('body').color,
     stored: localStorage.getItem('dafeiyu-theme')
   };
 })()`);
+
+/** 计算 CSS rgb(...) 相对亮度，验证深浅主题真实明暗对比而不是绑定单一色号。 */
+function luminance(rgb) {
+  const m = String(rgb).match(/\d+/g);
+  if (!m || m.length < 3) return -1;
+  const [r, g, b] = m.slice(0, 3).map(Number).map(v => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
 
 /** 等待页面完成一次渲染，保证截图和计算样式来自最终状态。 */
 const settle = () => new Promise(resolve => setTimeout(resolve, 250));
@@ -85,8 +96,9 @@ app.whenReady().then(async () => {
     const dark = await snapshot(window);
     assert.equal(dark.theme, 'dark', '点击开关未进入暗色模式');
     assert.equal(dark.checked, true, '暗色模式下开关状态错误');
-    assert.equal(dark.page, 'rgb(17, 23, 34)', '暗色页面底色错误');
-    assert.equal(dark.card, 'rgb(26, 34, 48)', '暗色卡片底色错误');
+    assert.ok(luminance(dark.page) < 0.08, '暗色页面底色不够深：' + dark.page);
+    assert.ok(luminance(dark.card) < 0.12 && dark.card !== dark.page, '暗色卡片底色错误：' + dark.card);
+    assert.ok(luminance(dark.text) > 0.7, '暗色正文对比度不足：' + dark.text);
     assert.equal(dark.stored, 'dark', '暗色选择未保存');
     if (darkCapture) {
       await window.webContents.executeJavaScript(`document.getElementById('notice').style.display='none'`);
@@ -109,7 +121,8 @@ app.whenReady().then(async () => {
     await settle();
     const light = await snapshot(window);
     assert.equal(light.theme, 'light', '无法从暗色切回浅色');
-    assert.equal(light.page, 'rgb(244, 247, 251)', '浅色页面底色错误');
+    assert.ok(luminance(light.page) > 0.8, '浅色页面底色不够明亮：' + light.page);
+    assert.ok(luminance(light.text) < 0.2, '浅色正文对比度不足：' + light.text);
     if (lightCapture) {
       await window.webContents.executeJavaScript(`document.getElementById('notice').style.display='none'`);
       fs.writeFileSync(lightCapture, (await window.webContents.capturePage()).toPNG());
