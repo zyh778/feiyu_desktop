@@ -335,11 +335,13 @@ impl ApiLlmClient {
         }
 
         let mut stream = resp.bytes_stream();
+        let mut utf8_pending: Vec<u8> = Vec::new();
         let mut raw_buf = String::new();
         let mut collected = String::new();
         let mut completed = false;
         let mut current_event = String::new();
         let mut data_lines: Vec<String> = Vec::new();
+        let mut event_size: usize = 0;
 
         loop {
             let next_chunk = tokio::select! {
@@ -348,40 +350,33 @@ impl ApiLlmClient {
             };
             match next_chunk {
                 Some(Ok(bytes)) => {
-                    raw_buf.push_str(&String::from_utf8_lossy(&bytes));
-                    while let Some(pos) = raw_buf.find('\n') {
-                        let line = raw_buf[..pos].trim_end_matches('\r').to_string();
-                        raw_buf.drain(..=pos);
-                        if line.is_empty() {
-                            if !data_lines.is_empty() {
-                                let payload = data_lines.join("\n");
-                                data_lines.clear();
-                                let ev = std::mem::take(&mut current_event);
-                                if handle_sse_event(&ev, &payload, &mut collected, on_delta)? {
-                                    completed = true;
-                                    break;
-                                }
-                            } else {
-                                current_event.clear();
-                            }
-                        } else if let Some(rest) = line.strip_prefix("event:") {
-                            current_event = rest.trim().to_string();
-                        } else if let Some(rest) = line.strip_prefix("data:") {
-                            data_lines.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
-                        }
-                    }
-                    if completed {
+                    decode_utf8_chunk(&mut utf8_pending, &bytes, false, &mut raw_buf);
+                    if drain_sse_lines(
+                        &mut raw_buf,
+                        false,
+                        &mut current_event,
+                        &mut data_lines,
+                        &mut event_size,
+                        &mut collected,
+                        on_delta,
+                    )? {
+                        completed = true;
                         break;
                     }
                 }
                 Some(Err(err)) => bail!("流式传输中断：{err}"),
                 None => {
-                    if !data_lines.is_empty() {
-                        let payload = data_lines.join("\n");
-                        let ev = std::mem::take(&mut current_event);
-                        if handle_sse_event(&ev, &payload, &mut collected, on_delta)? {
-                            completed = true;
-                        }
+                    decode_utf8_chunk(&mut utf8_pending, &[], true, &mut raw_buf);
+                    if drain_sse_lines(
+                        &mut raw_buf,
+                        true,
+                        &mut current_event,
+                        &mut data_lines,
+                        &mut event_size,
+                        &mut collected,
+                        on_delta,
+                    )? {
+                        completed = true;
                     }
                     break;
                 }
@@ -467,6 +462,128 @@ impl ApiLlmClient {
         }
         Ok(resp)
     }
+}
+
+const MAX_SSE_EVENT_BYTES: usize = 1_048_576;
+
+/// 增量解码 UTF-8 字节流，避免多字节中文字符被 TCP 分包切开时变成 U+FFFD 乱码。
+fn decode_utf8_chunk(pending: &mut Vec<u8>, chunk: &[u8], flush: bool, out: &mut String) {
+    if !chunk.is_empty() {
+        pending.extend_from_slice(chunk);
+    }
+    loop {
+        match std::str::from_utf8(pending) {
+            Ok(valid) => {
+                out.push_str(valid);
+                pending.clear();
+                break;
+            }
+            Err(err) => {
+                let valid_up_to = err.valid_up_to();
+                if valid_up_to > 0 {
+                    // SAFETY: err.valid_up_to() guarantees valid UTF-8 prefix.
+                    let prefix = unsafe { std::str::from_utf8_unchecked(&pending[..valid_up_to]) };
+                    out.push_str(prefix);
+                }
+                if let Some(invalid_len) = err.error_len() {
+                    out.push('\u{FFFD}');
+                    pending.drain(..valid_up_to + invalid_len);
+                } else if flush {
+                    out.push('\u{FFFD}');
+                    pending.clear();
+                    break;
+                } else {
+                    pending.drain(..valid_up_to);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// 逐行解析 SSE（兼容 CRLF、单独 CR、LF、心跳注释、尾帧及 1 MiB 保护上限）。
+fn drain_sse_lines<F>(
+    raw_buf: &mut String,
+    eof: bool,
+    current_event: &mut String,
+    data_lines: &mut Vec<String>,
+    event_size: &mut usize,
+    collected: &mut String,
+    on_delta: &mut F,
+) -> Result<bool>
+where
+    F: FnMut(&str) -> bool,
+{
+    while let Some(pos) = raw_buf.find(['\r', '\n']) {
+        let ch = raw_buf.as_bytes()[pos];
+        if !eof && ch == b'\r' && pos == raw_buf.len() - 1 {
+            break;
+        }
+        let width = if ch == b'\r' && raw_buf.as_bytes().get(pos + 1) == Some(&b'\n') {
+            2
+        } else {
+            1
+        };
+        let line = raw_buf[..pos].to_string();
+        raw_buf.drain(..pos + width);
+        if process_sse_line(&line, current_event, data_lines, event_size, collected, on_delta)? {
+            return Ok(true);
+        }
+        if raw_buf.len() + *event_size > MAX_SSE_EVENT_BYTES {
+            bail!("流式响应的单个事件过大");
+        }
+    }
+    if eof {
+        if !raw_buf.is_empty() {
+            let tail = std::mem::take(raw_buf);
+            if process_sse_line(&tail, current_event, data_lines, event_size, collected, on_delta)? {
+                return Ok(true);
+            }
+        }
+        if process_sse_line("", current_event, data_lines, event_size, collected, on_delta)? {
+            return Ok(true);
+        }
+    } else if raw_buf.len() + *event_size > MAX_SSE_EVENT_BYTES {
+        bail!("流式响应的单个事件过大");
+    }
+    Ok(false)
+}
+
+fn process_sse_line<F>(
+    line: &str,
+    current_event: &mut String,
+    data_lines: &mut Vec<String>,
+    event_size: &mut usize,
+    collected: &mut String,
+    on_delta: &mut F,
+) -> Result<bool>
+where
+    F: FnMut(&str) -> bool,
+{
+    if line.is_empty() {
+        let ev = std::mem::take(current_event);
+        *event_size = 0;
+        if data_lines.is_empty() {
+            return Ok(false);
+        }
+        let payload = data_lines.join("\n");
+        data_lines.clear();
+        return handle_sse_event(&ev, &payload, collected, on_delta);
+    }
+    if line.starts_with(':') {
+        return Ok(false);
+    }
+    if let Some(rest) = line.strip_prefix("event:") {
+        *current_event = rest.strip_prefix(' ').unwrap_or(rest).to_string();
+    } else if let Some(rest) = line.strip_prefix("data:") {
+        let value = rest.strip_prefix(' ').unwrap_or(rest);
+        *event_size += value.len();
+        if *event_size > MAX_SSE_EVENT_BYTES {
+            bail!("流式响应的单个事件过大");
+        }
+        data_lines.push(value.to_string());
+    }
+    Ok(false)
 }
 
 fn handle_sse_event<F>(
@@ -592,4 +709,62 @@ fn iso_now() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = y + if m <= 2 { 1 } else { 0 };
     format!("{year:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_split_utf8_chinese_sse_byte_by_byte() {
+        let payload = "data: {\"choices\":[{\"delta\":{\"content\":\"你好，大肥鱼！\"}}]}\r\n\r\ndata: [DONE]\r\n\r\n";
+        let mut pending = Vec::new();
+        let mut raw_buf = String::new();
+        let mut current_event = String::new();
+        let mut data_lines = Vec::new();
+        let mut event_size = 0usize;
+        let mut collected = String::new();
+        let mut completed = false;
+        for b in payload.as_bytes() {
+            decode_utf8_chunk(&mut pending, &[*b], false, &mut raw_buf);
+            if drain_sse_lines(
+                &mut raw_buf,
+                false,
+                &mut current_event,
+                &mut data_lines,
+                &mut event_size,
+                &mut collected,
+                &mut |_| true,
+            )
+            .unwrap()
+            {
+                completed = true;
+                break;
+            }
+        }
+        assert!(completed);
+        assert_eq!(collected, "你好，大肥鱼！");
+    }
+
+    #[test]
+    fn handles_lone_cr_and_eof_tail_event() {
+        let payload = "data: {\"choices\":[{\"delta\":{\"content\":\"尾帧\"}}]}\r\rdata: [DONE]";
+        let mut raw_buf = payload.to_string();
+        let mut current_event = String::new();
+        let mut data_lines = Vec::new();
+        let mut event_size = 0usize;
+        let mut collected = String::new();
+        let completed = drain_sse_lines(
+            &mut raw_buf,
+            true,
+            &mut current_event,
+            &mut data_lines,
+            &mut event_size,
+            &mut collected,
+            &mut |_| true,
+        )
+        .unwrap();
+        assert!(completed);
+        assert_eq!(collected, "尾帧");
+    }
 }
