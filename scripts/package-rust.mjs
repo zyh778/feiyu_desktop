@@ -229,7 +229,7 @@ export function buildRustDeb({
   rmSync(stage, { recursive: true, force: true });
   const installRoot = path.join(stage, 'usr', 'lib', 'dafeiyu-desktop');
   const desktopDir = path.join(stage, 'usr', 'share', 'applications');
-  const iconDir = path.join(stage, 'usr', 'share', 'icons', 'hicolor', '256x256', 'apps');
+  const iconDir = path.join(stage, 'usr', 'share', 'icons', 'hicolor', '512x512', 'apps');
   mkdirSync(installRoot, { recursive: true });
   mkdirSync(path.join(stage, 'usr', 'bin'), { recursive: true });
   mkdirSync(desktopDir, { recursive: true });
@@ -249,23 +249,28 @@ export function buildRustDeb({
     'Name=大肥鱼',
     'Comment=独立透明桌宠 · AI 陪伴（Rust 原生混合版）',
     'Exec=/usr/lib/dafeiyu-desktop/dafeiyu --settings',
-    'Icon=dafeiyu',
+    // 菜单直接使用随包图片，主题图标仍供桌面环境按应用名查找。
+    'Icon=/usr/lib/dafeiyu-desktop/assets/logo.png',
     'Terminal=false',
     'Categories=Game;Amusement;',
-    'StartupWMClass=dafeiyu',
+    'StartupWMClass=Dafeiyu',
     'StartupNotify=false',
     '',
   ].join('\n'));
 
   const controlRoot = path.join(stage, 'control');
   writeRustDebianControl(controlRoot, path.join(stage, 'usr'), version);
-  writeFileSync(path.join(controlRoot, 'postinst'), [
+  // 安装、升级和移除后刷新桌面缓存，精简系统没有相应命令时仍能安装。
+  const refreshDesktop = [
     '#!/bin/sh',
-    'set -e',
-    'chmod 0755 /usr/lib/dafeiyu-desktop/dafeiyu',
+    'command -v update-desktop-database >/dev/null && update-desktop-database -q /usr/share/applications',
+    'command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -f -t /usr/share/icons/hicolor',
+    'command -v xdg-desktop-menu >/dev/null && xdg-desktop-menu forceupdate --mode system',
     'exit 0',
     '',
-  ].join('\n'));
+  ].join('\n');
+  writeFileSync(path.join(controlRoot, 'postinst'), refreshDesktop);
+  writeFileSync(path.join(controlRoot, 'postrm'), refreshDesktop);
 
   mkdirSync(cacheDir, { recursive: true });
   const controlTar = path.join(cacheDir, 'control.tar.gz');
@@ -274,7 +279,7 @@ export function buildRustDeb({
   writeFileSync(debianBinary, '2.0\n');
 
   tarGzip(controlRoot, controlTar, {
-    modeFor: name => name === 'postinst' ? 0o755 : 0o644,
+    modeFor: name => name === 'postinst' || name === 'postrm' ? 0o755 : 0o644,
   });
   tarGzip(stage, dataTar, {
     entries: ['usr'],

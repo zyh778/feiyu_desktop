@@ -516,6 +516,7 @@ dependencies = [
  "dafeiyu-server",
  "dafeiyu-video",
  "global-hotkey",
+ "gtk",
  "image",
  "muda",
  "serde_json",

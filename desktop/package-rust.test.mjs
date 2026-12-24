@@ -135,6 +135,21 @@ test('Rust 混合架构 Windows 便携包与 Linux .deb 布局不包含 Electron
     assert.equal(linkEntry.type, '2');
     assert.equal(linkEntry.linkname, '../lib/dafeiyu-desktop/dafeiyu');
     assert.ok(desktopEntry.body.toString('utf8').includes('/usr/lib/dafeiyu-desktop/dafeiyu --settings'));
+    // 没有可用的图标主题缓存时，启动器也能直接读取包内 PNG。
+    const icon = desktopEntry.body.toString('utf8').match(/^Icon=\/(.+)$/m)?.[1];
+    const logo = dataEntries.find(entry => entry.name === icon);
+    assert.ok(logo, '应用菜单应直接引用已安装的图标');
+    const width = logo.body.readUInt32BE(16);
+    const height = logo.body.readUInt32BE(20);
+    const themed = dataEntries.find(entry => entry.name === `usr/share/icons/hicolor/${width}x${height}/apps/dafeiyu.png`);
+    assert.deepEqual(themed?.body, logo.body);
+    // 安装和移除时均通知桌面环境，允许最小系统没有缓存工具。
+    for (const script of ['postinst', 'postrm']) {
+      const hook = controlEntries.find(entry => entry.name === script);
+      assert.equal(hook?.mode, 0o755);
+      assert.match(hook.body.toString('utf8'), /update-desktop-database/);
+      assert.match(hook.body.toString('utf8'), /gtk-update-icon-cache/);
+    }
     assert.ok(!dataEntries.some(e => e.name.includes('koffi') || e.name.includes('app.asar') || e.name.includes('chrome-sandbox')));
   } finally {
     rmSync(scratch, { recursive: true, force: true });

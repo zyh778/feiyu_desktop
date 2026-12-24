@@ -6,6 +6,8 @@
 
 mod behavior;
 mod instance;
+#[cfg(target_os = "linux")]
+mod linux;
 mod shortcut_map;
 
 use std::collections::HashMap;
@@ -21,15 +23,17 @@ use dafeiyu_core::menu::is_no_mirror_animation;
 use dafeiyu_core::paths::{desktop_data_dir, main_config_path};
 use dafeiyu_core::physics::{
     estimate_release_velocity, landing_squash, spring_step, squash_scale, throw_step_region,
-    DragSample, ThrowSpace, ThrowState, SQ_DURATION_MS, SQ_SQUASH, TRAIL_KEEP_MS,
+    ThrowSpace, ThrowState, SQ_DURATION_MS, SQ_SQUASH,
 };
+#[cfg(not(target_os = "linux"))]
+use dafeiyu_core::physics::{DragSample, TRAIL_KEEP_MS};
 use dafeiyu_core::sleep::SLEEP_ANIMATION;
 use dafeiyu_render::{BubbleOverlay, MemeImage, PetRenderer, RenderState};
 use dafeiyu_server::{list_webm_actions, start_server, ServerCommand, ServerInit, ShortcutStatus};
 use dafeiyu_video::{PlayRequest, PlaybackEvent, PlayerHandle};
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use muda::ContextMenu;
 use serde_json::Value;
 use tao::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
@@ -57,6 +61,10 @@ use dafeiyu_platform::win32::{
 
 #[cfg(target_os = "linux")]
 use dafeiyu_platform::x11::X11Helper;
+#[cfg(target_os = "linux")]
+use gtk::prelude::{Cast, WidgetExt};
+#[cfg(target_os = "linux")]
+use tao::platform::unix::{WindowBuilderExtUnix, WindowExtUnix};
 
 use crate::behavior::{
     build_pet_context_menu, compute_corner_position, pick_from, pick_next_random_step,
@@ -147,6 +155,10 @@ const ASSISTANT_BRIDGE_SCRIPT: &str = r#"
   };
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (e.defaultPrevented) return;
+      const modelPanel = document.getElementById('model-panel');
+      const historyPanel = document.getElementById('history-panel');
+      if ((modelPanel && !modelPanel.hidden) || (historyPanel && !historyPanel.hidden)) return;
       e.preventDefault();
       window.ipc.postMessage(JSON.stringify({ type: 'close' }));
     }
@@ -280,6 +292,28 @@ fn load_window_icon(assets_dir: &Path) -> Option<WindowIcon> {
     WindowIcon::from_rgba(rgba.into_raw(), w, h).ok()
 }
 
+/// Linux 隐藏窗口可能还没有原生 XID，直接把 WebKit 挂到 Tao 的 GTK 容器。
+fn build_webview(builder: WebViewBuilder<'_>, window: &Window) -> Result<WebView> {
+    #[cfg(target_os = "linux")]
+    {
+        use wry::WebViewBuilderExtUnix;
+        let container = window.default_vbox().context("窗口缺少 GTK 容器")?;
+        Ok(builder.build_gtk(container)?)
+    }
+    #[cfg(not(target_os = "linux"))]
+    Ok(builder.build(window)?)
+}
+
+fn clamp_pet_to_work_area(x: f64, y: f64, pet_w: f64, pet_h: f64, space: &ThrowSpace, fallback: Rect) -> (f64, f64) {
+    let area = space
+        .screen_of_box(x, y)
+        .and_then(|i| space.areas.get(i).copied())
+        .unwrap_or(fallback);
+    let max_x = (area.x + area.width - pet_w).max(area.x);
+    let max_y = (area.y + area.height - pet_h).max(area.y);
+    (x.clamp(area.x, max_x), y.clamp(area.y, max_y))
+}
+
 fn target_monitor_for_cursor(
     window: &Window,
     fallback_area: Rect,
@@ -313,15 +347,21 @@ fn target_monitor_for_cursor(
             .unwrap_or_else(|| window.scale_factor());
         (area, scale)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::cursor_monitor().unwrap_or((fallback_area, window.scale_factor()))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         (fallback_area, window.scale_factor())
     }
 }
 
 fn initial_monitors() -> (Vec<Rect>, Vec<Rect>, Rect) {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
+        #[cfg(target_os = "linux")]
+        use linux::monitors;
         let mons = monitors();
         let primary = mons
             .iter()
@@ -338,7 +378,7 @@ fn initial_monitors() -> (Vec<Rect>, Vec<Rect>, Rect) {
         let panels: Vec<Rect> = mons.iter().map(|m| m.panel).collect();
         (areas, panels, primary)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let primary = Rect {
             x: 0.0,
@@ -400,6 +440,19 @@ fn main() -> Result<()> {
     if !poc_smoke && !headless && notify_existing_instance(&data_dir) {
         tracing::info!("检测到运行中的大肥鱼实例，已唤醒其设置窗口");
         return Ok(());
+    }
+
+    // 在创建线程前让 GTK 与 X11 指针采样使用同一套桌面坐标。
+    #[cfg(target_os = "linux")]
+    if !headless && env::var_os("DISPLAY").is_some() {
+        env::set_var("GDK_BACKEND", "x11");
+    }
+    // 自检、后台接口测试和登录自启不写入应用菜单。
+    #[cfg(target_os = "linux")]
+    if !headless && !poc_smoke && !args.iter().any(|arg| arg == "--autostart") {
+        if let Err(err) = linux::register_application(&exec_path, &assets_dir) {
+            tracing::warn!("注册应用菜单失败：{err}");
+        }
     }
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -500,7 +553,13 @@ fn main() -> Result<()> {
             .with_skip_taskbar(true)
             .with_undecorated_shadow(false);
     }
+    #[cfg(target_os = "linux")]
+    {
+        pet_wb = pet_wb.with_skip_taskbar(true).with_transparent_draw(false);
+    }
     let pet_window = pet_wb.build(&event_loop)?;
+    #[cfg(target_os = "linux")]
+    let linux_frame = linux::attach_canvas(&pet_window);
 
     #[cfg(target_os = "windows")]
     let pet_hwnd = {
@@ -613,22 +672,21 @@ fn main() -> Result<()> {
     let mut pet_visible = true;
 
     // 物理空间、拖拽、甩抛与随机种子
-    let build_throw_space = move |w: f64, confine: bool| -> ThrowSpace {
+    let build_throw_space = move |w: f64| -> ThrowSpace {
         let side_allow = (HIT_BOX.x0 / CANVAS_W) * w;
-        if confine {
-            ThrowSpace::new(work_areas.clone(), None, w, side_allow)
-        } else {
-            ThrowSpace::new(work_areas.clone(), Some(panels.clone()), w, side_allow)
-        }
+        ThrowSpace::new(work_areas.clone(), Some(panels.clone()), w, side_allow)
     };
-    let mut throw_space = build_throw_space(pet_w, runtime_cfg.confine_to_screen);
+    let mut throw_space = build_throw_space(pet_w);
     let mut dragging = false;
     let mut drag_moved = false;
     let mut drag_start_cursor = (0.0_f64, 0.0_f64);
     let mut drag_grab_offset = (0.0_f64, 0.0_f64);
     let mut drag_vel = (0.0_f64, 0.0_f64);
+    #[cfg(target_os = "linux")]
+    let native_trail = linux::capture_drag(&pet_window);
+    #[cfg(not(target_os = "linux"))]
     let mut drag_trail: Vec<DragSample> = Vec::new();
-    let mut throw_state: Option<ThrowState> = None;
+    let mut throw_state: Option<(ThrowState, Option<usize>)> = None;
     let mut last_tick = Instant::now();
     let mut last_topmost = Instant::now();
     let mut last_whisper_at = Instant::now();
@@ -673,14 +731,14 @@ fn main() -> Result<()> {
             {
                 wb = wb.with_taskbar_icon(settings_icon.clone());
             }
-            if let Ok(win) = wb.build(target) {
+            if let Ok(win) = wb.build(target).inspect_err(|err| tracing::error!("设置窗口创建失败：{err}")) {
                 let url = format!("http://127.0.0.1:{server_port}/desktop");
                 let mut wvb = WebViewBuilder::new().with_url(&url);
                 #[cfg(target_os = "windows")]
                 {
                     wvb = wvb.with_additional_browser_args(WINDOWS_WEBVIEW_ARGS);
                 }
-                if let Ok(wv) = wvb.build(&win) {
+                if let Ok(wv) = build_webview(wvb, &win).inspect_err(|err| tracing::error!("设置页面创建失败：{err}")) {
                     win.set_visible(true);
                     win.set_focus();
                     *slot = Some(ManagedWebView {
@@ -723,7 +781,7 @@ fn main() -> Result<()> {
                 .with_skip_taskbar(true)
                 .with_background_color(ASSISTANT_BG_LIGHT);
         }
-        let win = wb.build(target).ok()?;
+        let win = wb.build(target).inspect_err(|err| tracing::error!("快捷问答窗口创建失败：{err}")).ok()?;
         let (area, scale) = target_monitor_for_cursor(&win, primary_area);
         let phys_w = (size.0 as f64 * scale).round() as i32;
         let phys_h = (size.1 as f64 * scale).round() as i32;
@@ -778,7 +836,7 @@ fn main() -> Result<()> {
         {
             wvb = wvb.with_transparent(true);
         }
-        let wv = wvb.build(&win).ok()?;
+        let wv = build_webview(wvb, &win).inspect_err(|err| tracing::error!("快捷问答页面创建失败：{err}")).ok()?;
         #[cfg(target_os = "windows")]
         let (pending_show, visible_now) = {
             let pending = if show_now {
@@ -1043,7 +1101,10 @@ fn main() -> Result<()> {
                         canvas_h = (pet_h + top_pad + BUBBLE_BOTTOM_PAD).round() as u32;
                         #[cfg(not(target_os = "windows"))]
                         pet_window.set_inner_size(PhysicalSize::new(canvas_w, canvas_h));
-                        throw_space = build_throw_space(pet_w, runtime_cfg.confine_to_screen);
+                        throw_space = build_throw_space(pet_w);
+                        let (cx, cy) = clamp_pet_to_work_area(pet_x, pet_y, pet_w, pet_h, &throw_space, primary_area);
+                        pet_x = cx;
+                        pet_y = cy;
                         pet_menu = build_pet_context_menu(&raw_config, &all_actions, pet_sleeping);
                     }
                 }
@@ -1201,7 +1262,10 @@ fn main() -> Result<()> {
                         #[cfg(not(target_os = "windows"))]
                         pet_window.set_inner_size(PhysicalSize::new(canvas_w, canvas_h));
                     }
-                    throw_space = build_throw_space(pet_w, runtime_cfg.confine_to_screen);
+                    throw_space = build_throw_space(pet_w);
+                    let (cx, cy) = clamp_pet_to_work_area(pet_x, pet_y, pet_w, pet_h, &throw_space, primary_area);
+                    pet_x = cx;
+                    pet_y = cy;
                     pet_menu = build_pet_context_menu(&raw_config, &all_actions, pet_sleeping);
                 }
                 ServerCommand::Reload => {
@@ -1219,7 +1283,10 @@ fn main() -> Result<()> {
                         canvas_h = (pet_h + top_pad + BUBBLE_BOTTOM_PAD).round() as u32;
                         #[cfg(not(target_os = "windows"))]
                         pet_window.set_inner_size(PhysicalSize::new(canvas_w, canvas_h));
-                        throw_space = build_throw_space(pet_w, runtime_cfg.confine_to_screen);
+                        throw_space = build_throw_space(pet_w);
+                        let (cx, cy) = clamp_pet_to_work_area(pet_x, pet_y, pet_w, pet_h, &throw_space, primary_area);
+                        pet_x = cx;
+                        pet_y = cy;
                         pet_menu = build_pet_context_menu(&raw_config, &all_actions, pet_sleeping);
                     }
                 }
@@ -1407,11 +1474,12 @@ fn main() -> Result<()> {
                                                 .and_then(|v| v.as_f64())
                                                 .unwrap_or(drag.start_y);
                                             let scale = wv.window.scale_factor();
+                                            let (mon_area, _) = target_monitor_for_cursor(&wv.window, primary_area);
                                             let logical_screen = Rect {
-                                                x: primary_area.x / scale,
-                                                y: primary_area.y / scale,
-                                                width: primary_area.width / scale,
-                                                height: primary_area.height / scale,
+                                                x: mon_area.x / scale,
+                                                y: mon_area.y / scale,
+                                                width: mon_area.width / scale,
+                                                height: mon_area.height / scale,
                                             };
                                             let (nx, ny, nw, nh) =
                                                 drag.compute(cx, cy, logical_screen);
@@ -1529,6 +1597,11 @@ fn main() -> Result<()> {
                     if poc_smoke {
                         assistant_wv = None;
                     } else if let Some(wv) = assistant_wv.as_mut() {
+                        let logical = wv
+                            .window
+                            .inner_size()
+                            .to_logical::<u32>(wv.window.scale_factor());
+                        assistant_size = (logical.width.max(440), logical.height.max(240));
                         wv.pending_show = None;
                         wv.cloaked_prewarm = false;
                         wv.needs_reset = true;
@@ -1627,16 +1700,29 @@ fn main() -> Result<()> {
                         drag_start_cursor = cur;
                         drag_grab_offset = (cur.0 - pet_x, cur.1 - pet_y);
                         drag_vel = (0.0, 0.0);
-                        drag_trail.clear();
-                        let now_ms = started_at.elapsed().as_secs_f64() * 1000.0;
-                        drag_trail.push(DragSample {
-                            t: now_ms,
-                            x: cur.0,
-                            y: cur.1,
-                        });
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            drag_trail.clear();
+                            drag_trail.push(DragSample {
+                                t: started_at.elapsed().as_secs_f64() * 1000.0,
+                                x: cur.0,
+                                y: cur.1,
+                            });
+                        }
                     }
                     (MouseButton::Left, tao::event::ElementState::Released) if dragging => {
                         dragging = false;
+                        // GTK 的按下和松开事件可能同帧送达，轨迹也参与点击与拖动的区分。
+                        #[cfg(target_os = "linux")]
+                        let drag_trail = native_trail.borrow();
+                        #[cfg(target_os = "linux")]
+                        let now_ms = drag_trail.last().map_or(0.0, |last| {
+                            drag_moved |= drag_trail.iter().any(|point| {
+                                (point.x - last.x).hypot(point.y - last.y) >= DRAG_THRESHOLD
+                            });
+                            last.t
+                        });
+                        #[cfg(not(target_os = "linux"))]
                         let now_ms = started_at.elapsed().as_secs_f64() * 1000.0;
                         if !drag_moved {
                             if pet_sleeping {
@@ -1675,12 +1761,18 @@ fn main() -> Result<()> {
                             if let Some((vx, vy)) =
                                 estimate_release_velocity(&drag_trail, now_ms, runtime_cfg.physics)
                             {
-                                throw_state = Some(ThrowState {
+                                // 单屏模式在松手时锁定所在屏幕，飞行途中越过屏缝也不能换屏。
+                                let lock_screen = if runtime_cfg.confine_to_screen {
+                                    throw_space.screen_of_box(pet_x, pet_y)
+                                } else {
+                                    None
+                                };
+                                throw_state = Some((ThrowState {
                                     x: pet_x,
                                     y: pet_y,
                                     vx,
                                     vy,
-                                });
+                                }, lock_screen));
                             }
                             if matches!(current_anim_kind, CurrentAnimKind::Drag) {
                                 let target_anim = if pet_sleeping {
@@ -1705,6 +1797,9 @@ fn main() -> Result<()> {
                         }
                     }
                     (MouseButton::Right, tao::event::ElementState::Released) => {
+                        // GTK 与托盘共用菜单事件处理，右键操作在指针处弹出。
+                        #[cfg(target_os = "linux")]
+                        pet_menu.show_context_menu_for_gtk_window(pet_window.gtk_window().upcast_ref(), None);
                         #[cfg(target_os = "windows")]
                         unsafe {
                             let _ = pet_menu.show_context_menu_for_hwnd(pet_hwnd, None);
@@ -1731,7 +1826,11 @@ fn main() -> Result<()> {
                     let cy = sample.y as f64;
                     if dragging {
                         if !sample.left_down {
-                            dragging = false;
+                            // XQueryPointer 可能早于 GTK 的释放事件，不能抢先丢弃拖拽。
+                            #[cfg(not(target_os = "linux"))]
+                            {
+                                dragging = false;
+                            }
                         } else {
                             if !drag_moved
                                 && (cx - drag_start_cursor.0).hypot(cy - drag_start_cursor.1)
@@ -1774,14 +1873,12 @@ fn main() -> Result<()> {
                                 pet_x = target_x;
                                 pet_y = target_y;
                             }
-                            let now_ms = started_at.elapsed().as_secs_f64() * 1000.0;
-                            drag_trail.push(DragSample {
-                                t: now_ms,
-                                x: cx,
-                                y: cy,
-                            });
-                            let cutoff = now_ms - TRAIL_KEEP_MS;
-                            drag_trail.retain(|s| s.t >= cutoff);
+                            #[cfg(not(target_os = "linux"))]
+                            {
+                                let now_ms = started_at.elapsed().as_secs_f64() * 1000.0;
+                                drag_trail.push(DragSample { t: now_ms, x: cx, y: cy });
+                                drag_trail.retain(|sample| sample.t >= now_ms - TRAIL_KEEP_MS);
+                            }
                         }
                     }
 
@@ -1798,15 +1895,15 @@ fn main() -> Result<()> {
                     let interactive = dragging || point_in_rect(hit_rect, cx, cy) || over_bubble;
                     #[cfg(target_os = "windows")]
                     set_click_through(pet_hwnd, !interactive);
-                    #[cfg(not(target_os = "windows"))]
-                    let _ = interactive;
+                    #[cfg(target_os = "linux")]
+                    let _ = pet_window.set_ignore_cursor_events(!interactive);
                 }
 
                 // 甩抛回弹步进
-                if let Some(ts) = throw_state {
+                if let Some((ts, lock_screen)) = throw_state {
                     let prev_vy = ts.vy;
                     let out =
-                        throw_step_region(ts, dt, &throw_space, runtime_cfg.physics, None);
+                        throw_step_region(ts, dt, &throw_space, runtime_cfg.physics, lock_screen);
                     pet_x = out.state.x;
                     pet_y = out.state.y;
                     if out.bounced && prev_vy > 180.0 && out.state.vy <= 0.0 {
@@ -1815,16 +1912,19 @@ fn main() -> Result<()> {
                     if out.at_rest {
                         throw_state = None;
                     } else {
-                        throw_state = Some(out.state);
+                        throw_state = Some((out.state, lock_screen));
                     }
                 } else if !dragging && !pet_sleeping {
                     // 漫游移动步进（在 lead_sec ~ lead_sec + move_duration_sec 间平滑走动，碰边折返）
                     if let CurrentAnimKind::Move(ref mut mv) = current_anim_kind {
                         let elapsed = mv.started_at.elapsed().as_secs_f64();
                         if elapsed >= mv.lead_sec && elapsed <= mv.lead_sec + mv.move_duration_sec {
+                            // 拖到副屏后按该屏工作区折返，避免漫游时跳回主屏。
+                            let area = throw_space.screen_of_box(pet_x, pet_y)
+                                .map(|index| throw_space.areas[index]).unwrap_or(primary_area);
                             pet_x += mv.speed_px_s * dt;
-                            let min_x = primary_area.x + mv.margin;
-                            let max_x = (primary_area.x + primary_area.width - pet_w - mv.margin)
+                            let min_x = area.x + mv.margin;
+                            let max_x = (area.x + area.width - pet_w - mv.margin)
                                 .max(min_x);
                             if pet_x <= min_x {
                                 pet_x = min_x;
@@ -1937,6 +2037,18 @@ fn main() -> Result<()> {
                             }
                             #[cfg(not(target_os = "windows"))]
                             {
+                                // 传递实际帧给 GTK，不能只移动透明窗口就计为上屏。
+                                #[cfg(target_os = "linux")]
+                                {
+                                    let Ok(surface) = gtk::cairo::ImageSurface::create_for_data(
+                                        out.premultiplied_bgra, gtk::cairo::Format::ARgb32,
+                                        out.width as i32, out.height as i32, out.width as i32 * 4,
+                                    ) else { return; };
+                                    let scale = pet_window.scale_factor();
+                                    surface.set_device_scale(scale, scale);
+                                    linux_frame.replace(Some(surface));
+                                    pet_window.gtk_window().queue_draw();
+                                }
                                 pet_window.set_outer_position(PhysicalPosition::new(
                                     (pet_x - BUBBLE_SIDE_PAD).round() as i32,
                                     (pet_y - top_pad).round() as i32,
